@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <exception>
 #include "EngineThread.h"
 #include "EngineConfig.h"
 #define RESIZE_RANGE 3
@@ -85,13 +87,18 @@ namespace GlareEngine
     { \
 try\
 	{\
-        GameApp* app = new app_class(); \
+        auto app = std::make_unique<app_class>(); \
         GlareEngine::GameCore::RunApplication( *app, L#app_class,hInstance); \
-        delete app; \
 	}\
 catch (DxException& e)\
 	{\
 		MessageBox(nullptr, e.ToString().c_str(), L"DX12 HR Failed", MB_OK);\
+        return 1; \
+    } \
+    catch (const std::exception& e) \
+    { \
+        MessageBoxA(nullptr, e.what(), "GlareEngine", MB_OK | MB_ICONERROR); \
+        return 1; \
 	}\
         return 0; \
     }

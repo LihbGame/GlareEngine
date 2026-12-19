@@ -14,6 +14,19 @@ LinearAllocatorPageManager::LinearAllocatorPageManager()
 	assert(sm_AutoType <= NumAllocatorTypes);
 }
 
+void LinearAllocatorPageManager::Destroy()
+{
+	// Called after all queues have been drained.
+	while (!m_DeletionQueue.empty())
+	{
+		delete m_DeletionQueue.front().second;
+		m_DeletionQueue.pop();
+	}
+	m_AvailablePages = {};
+	m_RetiredPages = {};
+	m_PagePool.clear();
+}
+
 LinearAllocationPage* LinearAllocatorPageManager::RequestPage()
 {
 	lock_guard<mutex> LockGuard(m_Mutex);
@@ -111,10 +124,11 @@ LinearAllocationPage* LinearAllocatorPageManager::CreateNewPage(size_t PageSize)
 
 void LinearAllocator::CleanupUsedPages(uint64_t FenceID)
 {
-	if (m_CurPage == nullptr)
+	if (!m_CurPage && m_LargePageList.empty())
 		return;
 
-	m_RetiredPages.push_back(m_CurPage);
+	if (m_CurPage)
+		m_RetiredPages.push_back(m_CurPage);
 	m_CurPage = nullptr;
 	m_CurOffset = 0;
 

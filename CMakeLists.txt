@@ -27,3 +27,14 @@ add_subdirectory(EngineDemo_Old)
 
 target_link_libraries(GameDemo GlareEngine)
 target_link_libraries(EngineDemo_Old GlareEngine)
+
+enable_testing()
+function(add_rhi_test backend)
+    add_test(NAME RHI.${backend} COMMAND GameDemo -${backend} -rhi-test)
+    set_tests_properties(RHI.${backend} PROPERTIES
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:GameDemo>" TIMEOUT 45 RUN_SERIAL TRUE)
+endfunction()
+add_rhi_test(dx12)
+if(GLARE_ENABLE_VULKAN)
+    add_rhi_test(vulkan)
+endif()

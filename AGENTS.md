@@ -28,3 +28,5 @@ Recent commits use short, imperative summaries such as `Fix terrain shadow rende
 ## Agent-Specific Instructions
 
 Do not skip build/link verification after code changes. Check changed files for mojibake before submitting. Prefer existing module patterns in `GlareEngine/GraphicEffects/` and shader resource conventions in `GlareEngine/Shaders/`.
+
+使用renderdoc 抓帧需要等待场景都显示再实施，比如等待10秒-20秒。

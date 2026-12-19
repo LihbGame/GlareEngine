@@ -91,7 +91,7 @@ namespace GlareEngine
 		// Freed pages will be destroyed once their fence has passed.  This is for single-use,"large" pages.
 		void FreeLargePages(uint64_t FenceID, const std::vector<LinearAllocationPage*>& Pages);
 
-		void Destroy(void) { m_PagePool.clear(); }
+		void Destroy(void);
 
 	private:
 

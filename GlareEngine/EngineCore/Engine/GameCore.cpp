@@ -1,6 +1,9 @@
 #include "Graphics/CommandContext.h"
 #include "Graphics/GraphicsCore.h"
 #include "GameCore.h"
+#include "ModelViewer/ModelViewer.h"
+#include <chrono>
+#include <stdexcept>
 #include "GameTimer.h"
 #include "EngineInput.h"
 #include "Graphics/BufferManager.h"
@@ -46,12 +49,35 @@ namespace GlareEngine
 		HCURSOR gCursorSizeWE = nullptr;
 
 
+		static bool gExit = false;
+		static std::exception_ptr s_WindowError;
+
 		LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		{
-			return GameApp::GetApp()->MsgProc(hwnd, msg, wParam, lParam);
+			try
+			{
+				return GameApp::GetApp()->MsgProc(hwnd, msg, wParam, lParam);
+			}
+			catch (...)
+			{
+				// Do not unwind through a Win32 callback during resize or presentation.
+				s_WindowError = std::current_exception();
+				gExit = true;
+				return 0;
+			}
 		}
 
-		void InitializeWindow(HINSTANCE hand, const wchar_t* className)
+		LRESULT CALLBACK ViewerWndProc(HWND window, UINT msg, WPARAM key, LPARAM data)
+		{
+			if (msg == WM_CLOSE || (msg == WM_KEYDOWN && key == VK_ESCAPE))
+			{
+				PostQuitMessage(0);
+				return 0;
+			}
+			return DefWindowProc(window, msg, key, data);
+		}
+
+		void InitializeWindow(HINSTANCE hand, const wchar_t* className, bool viewer)
 		{
 			HINSTANCE hInst = hand;
 
@@ -64,7 +90,7 @@ namespace GlareEngine
 			WNDCLASSEX wcex;
 			wcex.cbSize = sizeof(WNDCLASSEX);
 			wcex.style = CS_HREDRAW | CS_VREDRAW;
-			wcex.lpfnWndProc = MainWndProc;
+			wcex.lpfnWndProc = viewer ? ViewerWndProc : MainWndProc;
 			wcex.cbClsExtra = 0;
 			wcex.cbWndExtra = 0;
 			wcex.hInstance = hInst;
@@ -82,10 +108,11 @@ namespace GlareEngine
 			}
 			// Create window
 			RECT rc = { 0, 0,(LONG)g_DisplayWidth, (LONG)g_DisplayHeight };
-			AdjustWindowRect(&rc, WS_THICKFRAME | WS_MAXIMIZEBOX | WS_POPUPWINDOW, false);
+			const DWORD style = viewer ? WS_OVERLAPPEDWINDOW : WS_THICKFRAME | WS_MAXIMIZEBOX | WS_POPUPWINDOW;
+			AdjustWindowRect(&rc, style, false);
 
 
-			g_hWnd = CreateWindow(className, className, WS_THICKFRAME | WS_MAXIMIZEBOX | WS_POPUPWINDOW, 100, 100,
+			g_hWnd = CreateWindow(className, className, style, 100, 100,
 				rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hInst, nullptr);
 
 			assert(g_hWnd != 0);
@@ -101,10 +128,10 @@ namespace GlareEngine
 			Display::Present();
 		}
 
-		void InitializeApplication(GameApp& Game)
+		void InitializeApplication(GameApp& Game, bool vulkanPresent, bool& started)
 		{
 			//Core Initialize
-			InitializeGraphics(true);
+			Display::Initialize(vulkanPresent);
 			EngineInput::Initialize();
 			EngineAdjust::Initialize();
 			SystemTime::Initialize();
@@ -112,14 +139,25 @@ namespace GlareEngine
 			
 			//Game Initialize
 			Game.Startup();
+			started = true;
 			Game.OnResize(Game.mClientWidth, Game.mClientHeight);
 		}
 
-		void TerminateApplication(GameApp& Game)
+		void TerminateApplication(GameApp& game, bool started)
 		{
-			Game.Cleanup();
+			if (!Display::IsInitialized())
+				return;
+#if USE_RUNTIME_PSO
+			RuntimePSOManager::Get().SetStopRuntimePSOThread(true);
+#endif
+			// Scene loading can still be submitting texture uploads when the window closes.
+			EngineThread::Get().Flush();
+			g_CommandManager.IdleGPU();
+			if (started)
+				game.Cleanup();
 			EngineInput::Shutdown();
 			TextureManager::Shutdown();
+			Display::Shutdown();
 		}
 
 		bool UpdateApplication(GameApp& Game)
@@ -182,7 +220,80 @@ namespace GlareEngine
 
 		//void InitWindow(const wchar_t* className);
 		LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
-		static bool gExit = false;
+
+		static bool HasSwitch(const wchar_t* option)
+		{
+			for (int i = 1; i < __argc; ++i)
+				if (_wcsicmp(__wargv[i], option) == 0)
+					return true;
+			return false;
+		}
+
+		static void RunViewer(RHI::Backend backend, bool smokeTest)
+		{
+			using Clock = std::chrono::steady_clock;
+			auto device = RHI::Create(backend);
+			uint32_t width = g_DisplayWidth;
+			uint32_t height = g_DisplayHeight;
+			device->Initialize({ g_hWnd, width, height, true });
+			ModelViewer scene(*device);
+			ShowWindow(g_hWnd, SW_SHOW);
+			const auto start = Clock::now();
+			uint32_t frames = 0;
+			try
+			{
+				for (;;)
+				{
+					MSG msg{};
+					while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+					{
+						if (msg.message == WM_QUIT)
+						{
+							device->WaitIdle();
+							return;
+						}
+						TranslateMessage(&msg);
+						DispatchMessage(&msg);
+					}
+					RECT area{};
+					GetClientRect(g_hWnd, &area);
+					if (IsIconic(g_hWnd) || !area.right || !area.bottom)
+					{
+						WaitMessage();
+						continue;
+					}
+					if (width != uint32_t(area.right) || height != uint32_t(area.bottom))
+					{
+						width = area.right;
+						height = area.bottom;
+						device->Resize(width, height);
+					}
+					const float clear[] = { 0.090f, 0.115f, 0.155f, 1.0f };
+					if (auto* commands = device->BeginFrame(clear))
+					{
+						const float elapsed = std::chrono::duration<float>(Clock::now() - start).count();
+						scene.Draw(*commands, float(width) / height, smokeTest ? -0.5f : elapsed * 0.35f - 0.5f);
+						device->Present();
+						if (smokeTest && ++frames == 8)
+						{
+							device->Resize(0, 0);
+							if (device->BeginFrame(clear))
+								throw std::runtime_error("Rendering continued on a suspended viewport");
+							if (!SetWindowPos(g_hWnd, nullptr, 0, 0, 960, 640, SWP_NOMOVE | SWP_NOZORDER))
+								throw std::runtime_error("Failed to resize the test window");
+						}
+						if (smokeTest && frames == 24)
+							break;
+					}
+				}
+			}
+			catch (...)
+			{
+				device->WaitIdle();
+				throw;
+			}
+			device->WaitIdle();
+		}
 
 		void RunApplication(GameApp& app, const wchar_t* className, HINSTANCE hand)
 		{
@@ -194,26 +305,46 @@ namespace GlareEngine
 			Microsoft::WRL::Wrappers::RoInitializeWrapper InitializeWinRT(RO_INIT_MULTITHREADED);
 			ThrowIfFailed(InitializeWinRT);
 			
-			InitializeWindow(hand, className);
-			InitializeApplication(app);
-			PreRender(app);
-
-			ShowWindow(g_hWnd, SW_SHOW);
-			UpdateWindow(g_hWnd);
-			do
+			const bool vulkan = HasSwitch(L"-vulkan");
+			const bool interop = HasSwitch(L"-vulkan-present");
+			const bool smokeTest = HasSwitch(L"-rhi-test");
+			const bool viewer = vulkan || smokeTest || HasSwitch(L"-rhi-viewer");
+			if ((vulkan && HasSwitch(L"-dx12")) || (interop && viewer))
+				throw std::invalid_argument("Conflicting renderer options");
+			if (viewer)
 			{
-				MSG msg = {};
-				while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+				InitializeWindow(hand, vulkan ? L"GlareEngine | Vulkan" : L"GlareEngine | D3D12", true);
+				RunViewer(vulkan ? RHI::Backend::Vulkan : RHI::Backend::D3D12, smokeTest);
+				DestroyWindow(g_hWnd);
+				return;
+			}
+
+			InitializeWindow(hand, className, false);
+			bool started = false;
+			try
+			{
+				InitializeApplication(app, interop, started);
+				PreRender(app);
+				ShowWindow(g_hWnd, SW_SHOW);
+				UpdateWindow(g_hWnd);
+				do
 				{
-					TranslateMessage(&msg);
-					DispatchMessage(&msg);
-				}
-
-			} while (UpdateApplication(app) && !gExit);    // Returns false to quit loop
-
-			ShutdownGraphics();
-			TerminateApplication(app);
-			
+					MSG msg{};
+					while (!gExit && PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+					{
+						TranslateMessage(&msg);
+						DispatchMessage(&msg);
+					}
+				} while (!gExit && UpdateApplication(app));
+			}
+			catch (...)
+			{
+				TerminateApplication(app, started);
+				throw;
+			}
+			TerminateApplication(app, started);
+			if (s_WindowError)
+				std::rethrow_exception(s_WindowError);
 		}
 
 
@@ -279,7 +410,7 @@ namespace GlareEngine
 				mClientWidth = LOWORD(lParam);
 				mClientHeight = HIWORD(lParam);
 
-				if (g_SwapChain4 != nullptr)
+				if (Display::IsInitialized())
 				{
 					if (wParam == SIZE_MINIMIZED)
 					{

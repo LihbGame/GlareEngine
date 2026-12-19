@@ -22,7 +22,15 @@ void RuntimePSOManager::StartRuntimePSOThread()
 {
 	if (!m_StopRuntimePSOThread)
 	{
-		ShaderCompiler::Get();
+		try
+		{
+			ShaderCompiler::Get();
+		}
+		catch (const std::exception& error)
+		{
+			EngineLog::AddLog(L"Shader hot reload disabled: %hs", error.what());
+			return;
+		}
 
 		/*s_FileWatch = std::make_unique<filewatch::FileWatch<std::string>>(
 			GetShaderAssetDirectory(),
@@ -153,7 +161,6 @@ void RuntimePSOManager::PSOCreationTask::Execute()
 				if (currentLastWriteTime != lastWriteTime)
 				{
 					shader.LastWriteTime = currentLastWriteTime;
-					Proxy->IsPSODirty.store(true);
 
 					auto binary = ShaderCompiler::Get().Compile(
 						shader.SourceFilePath.c_str(),
@@ -211,6 +218,7 @@ void RuntimePSOManager::PSOCreationTask::Execute()
 							computePSO->SetComputeShader(binary.ByteCode);
 							computePSO->Finalize();
 						}
+						Proxy->IsPSODirty.store(true);
 					}
 				}
 			}

@@ -389,7 +389,8 @@ namespace GlareEngine
 		CommandContext& InitContext = CommandContext::Begin();
 
 		DynamicAlloc mem = InitContext.ReserveUploadMemory(NumBytes);
-		SIMDMemoryCopy(mem.DataPtr, Data, Math::DivideByMultiple(NumBytes, 16));
+		// Index data may be unaligned or end on a partial SIMD block.
+		memcpy(mem.DataPtr, Data, NumBytes);
 	
 		// copy data to the intermediate upload heap and then schedule a copy from the upload heap to the default texture
 		InitContext.TransitionResource(Dest, D3D12_RESOURCE_STATE_COPY_DEST, true);

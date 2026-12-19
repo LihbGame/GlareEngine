@@ -1,4 +1,5 @@
 #include "Display.h"
+#include "RHI/D3D12/D3D12RHI.h"
 #include "Engine/EngineUtility.h"
 #include "GraphicsCore.h"
 #include "BufferManager.h"
@@ -25,7 +26,6 @@
 // 目前，在启用 HDR 显示的情况下，像素放大功能被破坏。
 #define CONDITIONALLY_ENABLE_HDR_OUTPUT 1
 
-#define SWAP_CHAIN_BUFFER_COUNT 3
 
 #if defined(NTDDI_WIN10_RS2) && (NTDDI_VERSION >= NTDDI_WIN10_RS2)
 #include <dxgi1_6.h>
@@ -99,7 +99,7 @@ namespace GlareEngine
 
 		ColorBuffer g_PreDisplayBuffer;
 
-		uint64_t g_PreFenceValue = 0;
+		static std::unique_ptr<RHI::D3D12RHI> s_Device;
 
 		void ResolutionToUINT(eResolution res, uint32_t& NativeWidth, uint32_t& NativeHeight)
 		{
@@ -147,7 +147,7 @@ namespace GlareEngine
 			g_NativeWidth = NativeWidth;
 			g_NativeHeight = NativeHeight;
 
-			g_CommandManager.IdleGPU();
+			s_Device->WaitIdle();
 
 			//Resize Render Buffer
 			InitializeRenderingBuffers(NativeWidth, NativeHeight);
@@ -155,26 +155,6 @@ namespace GlareEngine
 
 		//SwapChainFormat
 		DXGI_FORMAT g_SwapChainFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
-
-		//Display Buffer
-		ColorBuffer g_DisplayBuffers[SWAP_CHAIN_BUFFER_COUNT];
-		UINT g_CurrentBuffer = 0;
-
-		//Swap Chain
-		IDXGISwapChain4* g_SwapChain4 = nullptr;
-
-		//Descriptor Allocator
-		DescriptorAllocator g_DescriptorAllocator[D3D12_DESCRIPTOR_HEAP_TYPE_NUM_TYPES] =
-		{
-			D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-			D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
-			D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-			D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-		};
-
-		//SRV Descriptors Manager ,return Descriptor index
-		vector<D3D12_CPU_DESCRIPTOR_HANDLE> g_TextureSRV;
-		vector<D3D12_CPU_DESCRIPTOR_HANDLE> g_CubeSRV;
 
 		RootSignature s_PresentRS;
 		GraphicsPSO s_PresentPSO;
@@ -185,7 +165,7 @@ namespace GlareEngine
 
 	ColorBuffer& Display::GetCurrentBuffer()
 	{
-		return g_DisplayBuffers[g_CurrentBuffer];
+		return s_Device->BackBuffer();
 	}
 
 	ColorBuffer& Display::GetCurrentSceneColorBufferBuffer()
@@ -199,7 +179,9 @@ namespace GlareEngine
 		//检查是否支持HDR
 #if CONDITIONALLY_ENABLE_HDR_OUTPUT && defined(NTDDI_WIN10_RS2) && (NTDDI_VERSION >= NTDDI_WIN10_RS2)
 		{
-			IDXGISwapChain4* swapChain = g_SwapChain4;
+			IDXGISwapChain4* swapChain = GetSwapChain();
+			if (!swapChain)
+				return;
 			ComPtr<IDXGIOutput> output;
 			ComPtr<IDXGIOutput6> output6;
 			DXGI_OUTPUT_DESC1 outputDesc;
@@ -223,41 +205,6 @@ namespace GlareEngine
 			}
 		}
 #endif
-	}
-
-	void Display::CreateSwapChainBuffer()
-	{
-		//Destroy old display buffers
-		for (uint32_t i = 0; i < SWAP_CHAIN_BUFFER_COUNT; ++i)
-		{
-			if (g_DisplayBuffers[i].GetResource())
-			{
-				g_DisplayBuffers[i].Destroy();
-			}
-		}
-
-		//Resize Swap Chain 
-		ThrowIfFailed(g_SwapChain4->ResizeBuffers(SWAP_CHAIN_BUFFER_COUNT, g_DisplayWidth, g_DisplayHeight, g_SwapChainFormat, 0));
-
-		for (uint32_t i = 0; i < SWAP_CHAIN_BUFFER_COUNT; ++i)
-		{
-			ComPtr<ID3D12Resource> DisplayBuffer;
-			ThrowIfFailed(g_SwapChain4->GetBuffer(i, IID_PPV_ARGS(&DisplayBuffer)));
-			g_DisplayBuffers[i].CreateFromSwapChain(L"Primary SwapChain Buffer", DisplayBuffer.Detach());
-		}
-
-		//reset current buffer index
-		g_CurrentBuffer = 0;
-		g_CommandManager.IdleGPU();
-	}
-
-	void Display::DestroyDisplayBuffers()
-	{
-		//Destroy old display buffers
-		for (uint32_t i = 0; i < SWAP_CHAIN_BUFFER_COUNT; ++i)
-		{
-			g_DisplayBuffers[i].Destroy();
-		}
 	}
 
 	void Display::InitializePersentPSO()
@@ -344,12 +291,12 @@ namespace GlareEngine
 		Context.SetDynamicDescriptor(0, 0, CurrentSceneColorBuffer->GetSRV());;
 
 		Context.SetPipelineState(GET_PSO(PresentSDRPS));
-		Context.TransitionResource(g_DisplayBuffers[g_CurrentBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
-		Context.SetRenderTarget(g_DisplayBuffers[g_CurrentBuffer].GetRTV());
+		Context.TransitionResource(GetCurrentBuffer(), D3D12_RESOURCE_STATE_RENDER_TARGET);
+		Context.SetRenderTarget(GetCurrentBuffer().GetRTV());
 		Context.SetViewportAndScissor(0, 0, g_DisplayWidth, g_DisplayHeight);
 		Context.Draw(3);
 		// Close the final context to be executed before frame present.
-		Context.TransitionResource(g_DisplayBuffers[g_CurrentBuffer], D3D12_RESOURCE_STATE_PRESENT);
+		Context.TransitionResource(GetCurrentBuffer(), D3D12_RESOURCE_STATE_PRESENT);
 		Context.Finish();
 	}
 
@@ -358,7 +305,7 @@ namespace GlareEngine
 		GraphicsContext& Context = GraphicsContext::Begin(L"Prepare Present HDR");
 		// We're going to be reading these buffers to write to the swap chain buffer(s)
 		Context.TransitionResource(*CurrentSceneColorBuffer, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		Context.TransitionResource(g_DisplayBuffers[g_CurrentBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
+		Context.TransitionResource(GetCurrentBuffer(), D3D12_RESOURCE_STATE_RENDER_TARGET);
 
 		Context.SetRootSignature(s_PresentRS);
 		Context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -367,7 +314,7 @@ namespace GlareEngine
 
 		D3D12_CPU_DESCRIPTOR_HANDLE RTVs[] =
 		{
-			g_DisplayBuffers[g_CurrentBuffer].GetRTV()
+			GetCurrentBuffer().GetRTV()
 		};
 
 		Context.SetPipelineState(GET_PSO(PresentHDRPS));
@@ -404,67 +351,22 @@ namespace GlareEngine
 		return  s_FrameTime == 0.0f ? 0.0f : 1.0f / s_FrameTime;
 	}
 
-	void Display::Initialize(void)
+	bool Display::IsInitialized()
 	{
-		assert(g_SwapChain4 == nullptr);
-		Microsoft::WRL::ComPtr<IDXGIFactory4> dxgiFactory;
-		SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&dxgiFactory)));
+		return s_Device != nullptr;
+	}
 
-		DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
-		swapChainDesc.Width = g_DisplayWidth;
-		swapChainDesc.Height = g_DisplayHeight;
-		swapChainDesc.Format = g_SwapChainFormat;
-		swapChainDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-		swapChainDesc.BufferCount = SWAP_CHAIN_BUFFER_COUNT;
-		swapChainDesc.SampleDesc.Count = 1;
-		swapChainDesc.SampleDesc.Quality = 0;
-		swapChainDesc.Scaling = DXGI_SCALING_NONE;
-		swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-		swapChainDesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-		swapChainDesc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+	IDXGISwapChain4* Display::GetSwapChain()
+	{
+		return s_Device ? s_Device->SwapChain() : nullptr;
+	}
 
-		DXGI_SWAP_CHAIN_FULLSCREEN_DESC fsSwapChainDesc = {};
-		fsSwapChainDesc.Windowed = TRUE;
-
-		FSR* fsr = FSR::GetInstance();
-		if (fsr->FrameInterpolationEnabled())
-		{
-			ffx::CreateContextDescFrameGenerationSwapChainForHwndDX12 GenerationSwapChainDesc{};
-			GenerationSwapChainDesc.hwnd = GameCore::g_hWnd;
-			GenerationSwapChainDesc.desc = &swapChainDesc;
-			GenerationSwapChainDesc.fullscreenDesc = &fsSwapChainDesc;
-			GenerationSwapChainDesc.gameQueue = g_CommandManager.GetCommandQueue();
-			GenerationSwapChainDesc.swapchain = &g_SwapChain4;
-			GenerationSwapChainDesc.dxgiFactory = dxgiFactory.Get();
-			fsr->CreateSwapChain(GenerationSwapChainDesc);
-			g_SwapChain4->AddRef();
-		}
-		else
-		{
-			IDXGISwapChain1* pSwapChain1 = nullptr;
-			SUCCEEDED(dxgiFactory->CreateSwapChainForHwnd(
-				g_CommandManager.GetCommandQueue(),
-				GameCore::g_hWnd,
-				&swapChainDesc,
-				&fsSwapChainDesc,
-				nullptr,
-				&pSwapChain1));
-
-			SUCCEEDED(pSwapChain1->QueryInterface(IID_PPV_ARGS(&g_SwapChain4)));
-			pSwapChain1->Release();
-			pSwapChain1 = nullptr;
-		}
-
-		for (uint32_t i = 0; i < SWAP_CHAIN_BUFFER_COUNT; ++i)
-		{
-			ComPtr<ID3D12Resource> DisplayPlane;
-			SUCCEEDED(g_SwapChain4->GetBuffer(i, IID_PPV_ARGS(&DisplayPlane)));
-			g_DisplayBuffers[i].CreateFromSwapChain(L"Primary SwapChain Buffer", DisplayPlane.Detach());
-		}
-
-		//dxgiFactory->MakeWindowAssociation(GameCore::g_hWnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
-		//dxgiFactory->Release();
-
+	void Display::Initialize(bool vulkanPresent)
+	{
+		auto device = RHI::CreateD3D12RHI(true, vulkanPresent);
+		device->Initialize({ GameCore::g_hWnd, g_DisplayWidth, g_DisplayHeight, s_EnableVSync });
+		s_Device = std::move(device);
+		g_bEnableHDROutput = false;
 		CheckHDRSupport();
 		SetNativeResolution();
 		InitializePersentPSO();
@@ -472,28 +374,13 @@ namespace GlareEngine
 
 	void Display::Shutdown(void)
 	{
-		g_SwapChain4->SetFullscreenState(FALSE, nullptr);
-		g_SwapChain4->Release();
-
-		for (UINT i = 0; i < SWAP_CHAIN_BUFFER_COUNT; ++i)
-			g_DisplayBuffers[i].Destroy();
-
 		g_PreDisplayBuffer.Destroy();
+		s_Device.reset();
 	}
-
 
 	void Display::Present(void)
 	{
-		GraphicsContext& RenderContext = GraphicsContext::Begin(L"Present");
-		RenderContext.TransitionResource(Display::GetCurrentBuffer(), D3D12_RESOURCE_STATE_PRESENT, true);
-		g_PreFenceValue = RenderContext.Finish(g_PreFenceValue, false);
-
-
-		g_CurrentBuffer = (g_CurrentBuffer + 1) % SWAP_CHAIN_BUFFER_COUNT;
-
-		UINT PresentInterval = s_EnableVSync ? min(4, (int)round(s_FrameTime * 60.0f)) : 0;
-		g_SwapChain4->Present(PresentInterval, 0);
-
+		s_Device->Present();
 
 		float CurrentTick = GameTimer::TotalTime();
 
@@ -520,7 +407,7 @@ namespace GlareEngine
 
 	void Display::Resize(uint32_t width, uint32_t height)
 	{
-		assert(g_SwapChain4 != nullptr);
+		assert(IsInitialized());
 
 		// Check for invalid window dimensions
 		if (width == 0 || height == 0)
@@ -529,8 +416,6 @@ namespace GlareEngine
 		// Check for an unneeded resize
 		if (width == g_DisplayWidth && height == g_DisplayHeight)
 			return;
-
-		g_CommandManager.IdleGPU();
 
 		if (Render::GetAntiAliasingType() == Render::AntiAliasingType::FSR)
 		{
@@ -561,7 +446,7 @@ namespace GlareEngine
 
 		//g_PreDisplayBuffer.Create(L"PreDisplay Buffer", width, height, 1, g_SwapChainFormat);
 
-		CreateSwapChainBuffer();
+		s_Device->Resize(width, height);
 
 		ResizeDisplayDependentBuffers(g_RenderWidth, g_RenderHeight);
 	}

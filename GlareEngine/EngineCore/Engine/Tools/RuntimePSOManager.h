@@ -161,5 +161,5 @@ private:
 
 	std::mutex m_TaskMutex;
 
-	bool m_StopRuntimePSOThread = false;
+	std::atomic<bool> m_StopRuntimePSOThread = false;
 };

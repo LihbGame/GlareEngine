@@ -37,7 +37,7 @@ struct ShaderBinary
 		if (blob && size)
 		{
 			Buffer.reset(new byte[size]());
-			assert(memcpy_s(Buffer.get(), size, blob, size) == 0);
+			memcpy(Buffer.get(), blob, size);
 			ByteCode.BytecodeLength = size;
 			ByteCode.pShaderBytecode = Buffer.get();
 		}
@@ -46,7 +46,7 @@ struct ShaderBinary
 	bool IsValid() const { return ByteCode.BytecodeLength > 0u; }
 
 	D3D12_SHADER_BYTECODE ByteCode{};
-	std::shared_ptr<byte> Buffer;
+	std::shared_ptr<byte[]> Buffer;
 };
 
 class ShaderCompiler

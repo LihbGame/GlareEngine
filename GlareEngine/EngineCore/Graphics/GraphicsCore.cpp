@@ -11,21 +11,6 @@
 #include "Engine/EngineLog.h"
 #include "BufferManager.h"
 #include "TextureManager.h"
-#include "Display.h"
-
-#include "DirectXTK12/Inc/ScreenGrab.h"
-//Shaders
-#include "CompiledShaders/PresentSDRPS.h"
-#include "CompiledShaders/ScreenQuadVS.h"
-#include "CompiledShaders/BufferCopyPS.h"
-
-// This macro determines whether to detect if there is an HDR display and enable HDR10 output.
-// Currently, pixel upscaling is broken when HDR display is enabled.
-#define CONDITIONALLY_ENABLE_HDR_OUTPUT 1
-
-#define SWAP_CHAIN_BUFFER_COUNT 3
-
-
 #if defined(NTDDI_WIN10_RS2) && (NTDDI_VERSION >= NTDDI_WIN10_RS2)
 #include <dxgi1_6.h>
 #else
@@ -40,7 +25,6 @@
 namespace GlareEngine
 {
 	using namespace GlareEngine::Math;
-	using namespace GlareEngine::Display;
 
 	//HDR FORMAT
 	bool g_bTypedUAVLoadSupport_R11G11B10_FLOAT = false;
@@ -85,7 +69,7 @@ namespace GlareEngine
 		if (FAILED(testDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &featureSupport, sizeof(featureSupport))))
 			return false;
 
-		return featureSupport.RaytracingTier == D3D12_RAYTRACING_TIER_1_1;
+		return featureSupport.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
 	}
 
 	uint32_t GetVendorIdFromDevice(ID3D12Device* pDevice)
@@ -180,7 +164,7 @@ namespace GlareEngine
 		}
 		// Obtain the DXGI factory
 		Microsoft::WRL::ComPtr<IDXGIFactory6> dxgiFactory;
-		SUCCEEDED(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&dxgiFactory)));
+		ThrowIfFailed(CreateDXGIFactory2(dxgiFactoryFlags, IID_PPV_ARGS(&dxgiFactory)));
 
 		// Temporary workaround because SetStablePowerState() is crashing
 		D3D12EnableExperimentalFeatures(0, nullptr, nullptr, nullptr);
@@ -189,17 +173,18 @@ namespace GlareEngine
 		{
 			SIZE_T MaxSize = 0;
 
-			for (uint32_t Idx = 0; DXGI_ERROR_NOT_FOUND != dxgiFactory->EnumAdapters1(Idx, &g_pAdapter); ++Idx)
+			ComPtr<IDXGIAdapter1> candidate;
+			for (uint32_t Idx = 0; SUCCEEDED(dxgiFactory->EnumAdapters1(Idx, &candidate)); ++Idx)
 			{
 				DXGI_ADAPTER_DESC1 desc;
-				g_pAdapter->GetDesc1(&desc);
+				candidate->GetDesc1(&desc);
 
 				// Is a software adapter?
 				if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
 					continue;
 
 				// Can create a D3D12 device?
-				if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&pDevice))))
+				if (FAILED(D3D12CreateDevice(candidate.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&pDevice))))
 					continue;
 
 				// Does support DXR if required?
@@ -211,6 +196,7 @@ namespace GlareEngine
 					continue;
 
 				MaxSize = desc.DedicatedVideoMemory;
+				g_pAdapter = candidate;
 
 				if (g_Device != nullptr)
 					g_Device->Release();
@@ -224,7 +210,7 @@ namespace GlareEngine
 		if (RequireDXRSupport && !g_Device)
 		{
 			EngineLog::AddLog(L"Unable to find a DXR Support device. Halting.\n");
-			__debugbreak();
+			throw std::runtime_error("No DXR-capable D3D12 device found.");
 		}
 
 		if (RequireDXRSupport && g_Device)
@@ -238,8 +224,8 @@ namespace GlareEngine
 				EngineLog::AddLog(L"WARP software adapter requested.  Initializing...\n");
 			else
 				EngineLog::AddLog(L"Failed to find a hardware adapter.Falling back to WARP.\n");
-			SUCCEEDED(dxgiFactory->EnumWarpAdapter(IID_PPV_ARGS(&g_pAdapter)));
-			SUCCEEDED(D3D12CreateDevice(g_pAdapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&pDevice)));
+			ThrowIfFailed(dxgiFactory->EnumWarpAdapter(IID_PPV_ARGS(&g_pAdapter)));
+			ThrowIfFailed(D3D12CreateDevice(g_pAdapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&pDevice)));
 			g_Device = pDevice.Detach();
 		}
 #ifndef RELEASE
@@ -361,8 +347,6 @@ namespace GlareEngine
 		// Common state was moved to GraphicsCommon.
 		InitializeAllCommonState();
 
-		Display::Initialize();
-
 		GPUTimeManager::Initialize(4096);
 
 		//TemporalEffects::Initialize();
@@ -383,8 +367,6 @@ namespace GlareEngine
 		DestroyCommonState();
 		DestroyRenderingBuffers();
 
-		Display::Shutdown();
-
 #if defined(_DEBUG)
 		ID3D12DebugDevice* debugInterface;
 		if (SUCCEEDED(g_Device->QueryInterface(&debugInterface)))
@@ -394,6 +376,7 @@ namespace GlareEngine
 		}
 #endif
 		SAFE_RELEASE(g_Device);
+		g_pAdapter.Reset();
 	}
 
 	IDXGIAdapter1* GetAdapter()

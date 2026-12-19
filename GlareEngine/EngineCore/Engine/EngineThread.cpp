@@ -12,7 +12,7 @@ EngineThread::EngineThread()
 {
     mStopping = false;
     mThreadCountSupport = thread::hardware_concurrency();
-    mThreadCount = mThreadCountSupport - 1; // exclude the main (this) thread
+    mThreadCount = mThreadCountSupport > 1 ? mThreadCountSupport - 1 : 1; // exclude the main (this) thread
     mThreadNames[this_thread::get_id()] = "Main Thread";
 
     for (uint32_t i = 0; i < mThreadCount; i++)
@@ -52,57 +52,34 @@ EngineThread::~EngineThread()
 
 uint32_t EngineThread::GetThreadsAvailable() const
 {
-    uint32_t available_threads = mThreadCount;
-
-    for (const auto& task : mTasks)
-    {
-        available_threads -= task->IsExecuting() ? 1 : 0;
-    }
-
-    return available_threads;
+    std::lock_guard lock(mMutexTasks);
+    return mThreadCount - mActiveTasks;
 }
 
-void EngineThread::Flush(bool remove_queued /*= false*/)
+void EngineThread::Flush(bool remove_queued)
 {
-    // Clear any queued tasks
+    std::unique_lock lock(mMutexTasks);
     if (remove_queued)
-    {
         mTasks.clear();
-    }
-
-    // If so, wait for them
-    while (AreTasksRunning())
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    }
+    mIdle.wait(lock, [this] { return mTasks.empty() && mActiveTasks == 0; });
 }
 
 void EngineThread::ThreadLoop()
 {
-    shared_ptr<EngineTask> task;
     while (true)
     {
-        // Lock tasks mutex
-        unique_lock<mutex> lock(mMutexTasks);
-
-        // Check condition on notification
+        std::unique_lock lock(mMutexTasks);
         mConditionVar.wait(lock, [this] { return !mTasks.empty() || mStopping; });
-
-        // If m_stopping is true, it's time to shut everything down
         if (mStopping && mTasks.empty())
             return;
 
-        // Get next task in the queue.
-        task = mTasks.front();
-
-		// Execute the task.
-		task->Execute();
-
-        // Remove it from the queue.
-        if (mTasks.size() > 0)
-            mTasks.pop_front();
-
-        // Unlock the mutex
+        auto task = std::move(mTasks.front());
+        mTasks.pop_front();
+        ++mActiveTasks;
         lock.unlock();
+        task->Execute();
+        lock.lock();
+        if (--mActiveTasks == 0 && mTasks.empty())
+            mIdle.notify_all();
     }
 }

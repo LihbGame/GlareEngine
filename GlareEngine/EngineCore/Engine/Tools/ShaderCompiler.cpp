@@ -1,5 +1,7 @@
 #include "ShaderCompiler.h"
 #include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <stdexcept>
 #include "Engine/FileUtility.h"
 #include "Engine/EngineLog.h"
 #include <../packages/dxc_2023_08_14/inc/dxcapi.h>
@@ -13,8 +15,11 @@ inline std::wstring string2wstring(const char* str)
 ShaderCompiler::ShaderCompiler(bool useDxc)
 	: m_UseDxc(useDxc)
 {
-	assert(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&m_DxcUtils)) == S_OK);
-	assert(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&m_DxcCompiler)) == S_OK);
+	Microsoft::WRL::ComPtr<IDxcUtils> utils;
+	if (FAILED(DxcCreateInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils))) ||
+		FAILED(DxcCreateInstance(CLSID_DxcCompiler, IID_PPV_ARGS(&m_DxcCompiler))))
+		throw std::runtime_error("DXC initialization failed");
+	m_DxcUtils = utils.Detach();
 }
 
 ShaderCompiler& ShaderCompiler::Get()
@@ -38,14 +43,13 @@ ShaderBinary ShaderCompiler::Compile(const char* shaderFilePath, const char* ent
 	assert(shaderFilePath && entryPoint && profile);
 
 	auto sourceCode = FileUtility::ReadFile(shaderFilePath, EFileMode::Text);
-	auto sourceCodeSize = sourceCode->size();
-	assert(sourceCodeSize);
+	if (!sourceCode || sourceCode->empty())
+		return {};
+	const auto sourceCodeSize = sourceCode->size();
 
 	if (m_UseDxc)
 	{
-		IDxcBlobEncoding* blobEncoding = nullptr;
-		assert(m_DxcUtils->CreateBlobFromPinned((void*)sourceCode->data(), static_cast<uint32_t>(sourceCodeSize), DXC_CP_ACP, &blobEncoding) == S_OK);
-
+		using Microsoft::WRL::ComPtr;
 		using ShaderDefine = std::pair<std::wstring, std::wstring>;
 		std::vector<ShaderDefine> shaderDefines(definitions.GetDefinitions().size());
 		std::vector<DxcDefine> dxcDefines(definitions.GetDefinitions().size());
@@ -68,15 +72,15 @@ ShaderBinary ShaderCompiler::Compile(const char* shaderFilePath, const char* ent
 			L"-Zi",
 			L"-Od",
 			L"-Qembed_debug",
-			L"-HV 2016"
+			L"-HV", L"2016"
 #else
-			L"Qstrip_debug",
-			L"Qstrip_reflect"
+			L"-Qstrip_debug",
+			L"-Qstrip_reflect"
 #endif
 		};
 
-		IDxcCompilerArgs* compileArgs = nullptr;
-		assert(m_DxcUtils->BuildArguments(
+		ComPtr<IDxcCompilerArgs> compileArgs;
+		if (FAILED(m_DxcUtils->BuildArguments(
 			string2wstring(shaderFilePath).c_str(),
 			string2wstring(entryPoint).c_str(),
 			string2wstring(profile).c_str(),
@@ -84,56 +88,30 @@ ShaderBinary ShaderCompiler::Compile(const char* shaderFilePath, const char* ent
 			static_cast<uint32_t>(args.size()),
 			dxcDefines.data(),
 			static_cast<uint32_t>(dxcDefines.size()),
-			&compileArgs) == S_OK);
+			&compileArgs)))
+			return {};
 
-		DxcBuffer dxcBuffer
+		DxcBuffer dxcBuffer{ sourceCode->data(), sourceCodeSize, DXC_CP_ACP };
+		ComPtr<IDxcIncludeHandler> includeHandler;
+		ComPtr<IDxcResult> result;
+		HRESULT status = E_FAIL;
+		if (FAILED(m_DxcUtils->CreateDefaultIncludeHandler(&includeHandler)) ||
+			FAILED(m_DxcCompiler->Compile(&dxcBuffer, compileArgs->GetArguments(), compileArgs->GetCount(),
+				includeHandler.Get(), IID_PPV_ARGS(&result))) || FAILED(result->GetStatus(&status)))
+			return {};
+
+		if (FAILED(status))
 		{
-			blobEncoding->GetBufferPointer(),
-			blobEncoding->GetBufferSize(),
-			DXC_CP_ACP
-		};
-
-		IDxcIncludeHandler* includeHandler = nullptr;
-		assert(m_DxcUtils->CreateDefaultIncludeHandler(&includeHandler) == S_OK);
-
-		IDxcResult* result;
-		assert(m_DxcCompiler->Compile(
-			&dxcBuffer,
-			compileArgs->GetArguments(),
-			compileArgs->GetCount(),
-			includeHandler,
-			IID_PPV_ARGS(&result)) == S_OK);
-
-		blobEncoding->Release();
-		compileArgs->Release();
-
-		::HRESULT hr = E_FAIL;
-		assert(result->GetStatus(&hr) == S_OK);
-
-		if (FAILED(hr))
-		{
-			IDxcBlobEncoding* error = nullptr;
-			assert(result->GetErrorBuffer(&error) == S_OK);
-			auto shaderFile = string2wstring(shaderFilePath);
-			auto errorMsg = string2wstring(static_cast<const char*>(error->GetBufferPointer()));
-			EngineLog::AddLog(L"ShaderCompiler: Faild to compile shader: \"%s\"\n%s", shaderFile.c_str(), errorMsg.c_str());
-			error->Release();
-			result->Release();
-
-			return ShaderBinary();
+			ComPtr<IDxcBlobEncoding> error;
+			if (SUCCEEDED(result->GetErrorBuffer(&error)) && error)
+				EngineLog::AddLog(L"ShaderCompiler: Failed to compile %hs\n%hs", shaderFilePath,
+					static_cast<const char*>(error->GetBufferPointer()));
+			return {};
 		}
-		else
-		{
-			IDxcBlob* blob = nullptr;
-			assert(result->GetResult(&blob) == S_OK);
-
-			ShaderBinary binary(blob->GetBufferPointer(), blob->GetBufferSize());
-
-			result->Release();
-			blob->Release();
-
-			return binary;
-		}
+		ComPtr<IDxcBlob> blob;
+		if (FAILED(result->GetResult(&blob)) || !blob)
+			return {};
+		return ShaderBinary(blob->GetBufferPointer(), blob->GetBufferSize());
 	}
 	else
 	{

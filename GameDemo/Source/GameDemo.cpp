@@ -286,6 +286,10 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 
 			//Enable sky after all scenes are fully loaded
 			mEngineUI->SetShowSky(true);
+#if USE_RUNTIME_PSO
+			// Start watching only after all scene pipelines have been registered.
+			RuntimePSOManager::Get().StartRuntimePSOThread();
+#endif
 		});
 
 		//Copy Descriptors Texture Heap
@@ -297,10 +301,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 
 	InitScene();
 
-#if USE_RUNTIME_PSO
-	RuntimePSOManager::Get().StartRuntimePSOThread();
-#endif
-	//EngineThread::Get().Flush();
+
 }
 
 void App::Startup(void)

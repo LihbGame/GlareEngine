@@ -18,7 +18,8 @@ namespace GlareEngine
         extern bool  g_bDLSSUpscale;
 
         extern bool g_bEnableHDROutput;
-        extern IDXGISwapChain4* g_SwapChain4;
+        IDXGISwapChain4* GetSwapChain();
+        bool IsInitialized();
         extern NumVar g_HDRPaperWhite;
         extern NumVar g_MaxDisplayLuminance;
         extern DXGI_FORMAT g_SwapChainFormat;
@@ -28,10 +29,6 @@ namespace GlareEngine
 
         void CheckHDRSupport();
 
-        void CreateSwapChainBuffer();
-
-        void DestroyDisplayBuffers();
-
         // The amount of time elapsed during the last completed frame.The CPU and/or
         // GPU may be idle during parts of the frame.The frame time measures the time
         // between calls to present each frame.
@@ -40,7 +37,7 @@ namespace GlareEngine
         // The total number of frames per second
         float GetFrameRate(void);
  
-        void Initialize(void);
+        void Initialize(bool vulkanPresent = false);
         void Shutdown(void);
         void Present(void);
         void Resize(uint32_t width, uint32_t height);

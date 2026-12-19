@@ -12,6 +12,18 @@ file(GLOB_RECURSE HEADER_FILES CONFIGURE_DEPENDS ${ENGINE_ROOT_DIR}/*.h)
 file(GLOB_RECURSE SOURCE_FILES CONFIGURE_DEPENDS ${ENGINE_ROOT_DIR}/*.cpp)
 file(GLOB_RECURSE PACKAGE_FILES CONFIGURE_DEPENDS ${GLAREENGINE_ROOT_DIR}/packages/*.h)
 
+find_package(Vulkan QUIET)
+option(GLARE_ENABLE_VULKAN "Build Vulkan rendering and D3D12 interop" ${Vulkan_FOUND})
+if(GLARE_ENABLE_VULKAN)
+    find_package(Vulkan REQUIRED)
+    find_program(GLARE_SPIRV_DXC dxc HINTS "$ENV{VULKAN_SDK}/Bin")
+    if(NOT GLARE_SPIRV_DXC)
+        message(FATAL_ERROR "Vulkan requires a SPIR-V capable DXC from the Vulkan SDK")
+    endif()
+else()
+    list(FILTER SOURCE_FILES EXCLUDE REGEX "/EngineCore/RHI/(Vulkan|Interop)/")
+endif()
+
 source_group(TREE "${ENGINE_ROOT_DIR}" FILES ${ENGINE_RESOURCE} ${DEPENDENCES_SOURCES} ${HEADER_FILES} ${SOURCE_FILES} ${SHADER_SOURCES} ${SHADER_HEAD})
 source_group(TREE "${GLAREENGINE_ROOT_DIR}" FILES ${PACKAGE_FILES})
 
@@ -109,6 +121,29 @@ add_library(${TARGET_NAME} ${ENGINE_RESOURCE} ${HEADER_FILES} ${SOURCE_FILES} ${
     "${COMPILED_SHADER_DIR}/TerrainClipmapShadowDS.h"
     "${COMPILED_SHADER_DIR}/TerrainNoiseCS.h"
 )
+
+set(RHI_FILES ${SOURCE_FILES})
+list(FILTER RHI_FILES INCLUDE REGEX "/(EngineCore/RHI|GraphicEffects/ModelViewer)/")
+set_property(SOURCE ${RHI_FILES} APPEND PROPERTY COMPILE_DEFINITIONS
+    GLARE_HAS_VULKAN=$<BOOL:${GLARE_ENABLE_VULKAN}>)
+if(GLARE_ENABLE_VULKAN)
+    set_property(SOURCE ${RHI_FILES} APPEND PROPERTY INCLUDE_DIRECTORIES
+        "${Vulkan_INCLUDE_DIRS}" "${CMAKE_CURRENT_BINARY_DIR}")
+    target_link_libraries(${TARGET_NAME} PRIVATE Vulkan::Vulkan delayimp)
+    target_link_options(${TARGET_NAME} INTERFACE "/DELAYLOAD:vulkan-1.dll")
+    foreach(stage IN ITEMS VS PS)
+        string(TOLOWER "${stage}" profile)
+        set(name "ModelViewer${stage}")
+        set(source "${shaderPath}/ModelViewer/${name}.hlsl")
+        set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv.h")
+        add_custom_command(OUTPUT "${header}"
+            COMMAND "${GLARE_SPIRV_DXC}" -spirv -fspv-target-env=vulkan1.3
+                -T ${profile}_6_6 -E main -HV 2021 -Vn g_spv${name} -Fh "${header}" "${source}"
+            DEPENDS "${source}" "${GLARE_SPIRV_DXC}"
+            VERBATIM)
+        target_sources(${TARGET_NAME} PRIVATE "${header}")
+    endforeach()
+endif()
 
 add_custom_command(TARGET ${TARGET_NAME} COMMAND ${CMAKE_COMMAND} -E copy_directory ${GLAREENGINE_ROOT_DIR}/Resource
                                       ${GLAREENGINE_ROOT_DIR}/build/Resource)

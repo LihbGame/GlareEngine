@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <latch>
 #include <thread>
 #include <mutex>
 #include <deque>
@@ -15,11 +16,9 @@ namespace GlareEngine
         typedef std::function<void()> FunctionType;
 
         EngineTask(FunctionType&& function) { m_function = std::forward<FunctionType>(function); }
-        void Execute() { mIsExecuting = true; m_function(); mIsExecuting = false; }
-        bool IsExecuting()       const { return mIsExecuting; }
+        void Execute() { m_function(); }
 
     private:
-        bool mIsExecuting = false;
         FunctionType m_function;
     };
 
@@ -46,7 +45,7 @@ namespace GlareEngine
             }
 
             // Lock tasks mutex
-            std::unique_lock<std::mutex> lock(mMutexTasksforAdd);
+            std::unique_lock<std::mutex> lock(mMutexTasks);
 
             // Save the task
             mTasks.push_back(std::make_shared<EngineTask>(std::bind(std::forward<Function>(function))));
@@ -63,7 +62,7 @@ namespace GlareEngine
         void AddTaskLoop(Function&& function, uint32_t range)
         {
             uint32_t available_threads = GetThreadsAvailable();
-            std::vector<bool> tasks_done = std::vector<bool>(available_threads, false);
+            std::latch tasksDone(available_threads);
             const uint32_t task_count = available_threads + 1; // plus one for the current thread
 
             uint32_t start = 0;
@@ -74,24 +73,14 @@ namespace GlareEngine
                 end = start + (range / task_count);
 
                 // Kick off task
-                AddTask([&function, &tasks_done, i, start, end] { function(start, end); tasks_done[i] = true; });
+                AddTask([&function, &tasksDone, start, end] { function(start, end); tasksDone.count_down(); });
             }
 
             // Do last task in the current thread
             function(end, range);
 
             // Wait till the threads are done
-            uint32_t tasks = 0;
-            while (tasks != tasks_done.size())
-            {
-                tasks = 0;
-                for (const bool job_done : tasks_done)
-                {
-                    tasks += job_done ? 1 : 0;
-                }
-
-                std::this_thread::sleep_for(std::chrono::milliseconds(16));
-            }
+            tasksDone.wait();
         }
 
         // Get the number of threads used
@@ -106,7 +95,7 @@ namespace GlareEngine
         // Returns true if at least one task is running
         bool AreTasksRunning()           const { return GetThreadsAvailable() != GetThreadCount(); }
 
-        // Waits for all executing (and queued if requested) tasks to finish
+        // Drain the queue, optionally discarding jobs that have not started.
         void Flush(bool remove_queued = false);
 
     private:
@@ -117,8 +106,9 @@ namespace GlareEngine
         uint32_t mThreadCountSupport = 0;
         std::vector<std::thread> mThreads;
         std::deque<std::shared_ptr<EngineTask>> mTasks;
-        std::mutex mMutexTasks;
-        std::mutex mMutexTasksforAdd;
+        mutable std::mutex mMutexTasks;
+        uint32_t mActiveTasks = 0;
+        std::condition_variable mIdle;
         std::condition_variable mConditionVar;
         std::unordered_map<std::thread::id, std::string> mThreadNames;
         bool mStopping;
