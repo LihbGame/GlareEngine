@@ -4,12 +4,14 @@
 #include <mutex>
 #include "EngineProfiling.h"
 #include "GameTimer.h"
+#include "SystemTime.h"
 #include "Graphics/GraphicsCore.h"
 #include "EngineInput.h"
 #include "Graphics/GPUTimeManager.h"
 #include "Graphics/CommandContext.h"
 #include "EngineAdjust.h"
 #include "EngineLog.h"
+#include "EngineUtility.h"
 
 using namespace GlareEngine;
 using namespace GlareEngine::Math;
@@ -32,9 +34,12 @@ namespace GlareEngine
 				m_RecentHistory[i] = 0.0f;
 			for (uint32_t i = 0; i < kExtendedHistorySize; ++i)
 				m_ExtendedHistory[i] = 0.0f;
+			m_Recent = 0.0f;
 			m_Average = 0.0f;
 			m_Minimum = 0.0f;
 			m_Maximum = 0.0f;
+			m_LastFrameIndex = 0;
+			m_SampleCount = 0;
 		}
 
 		void RecordStat(uint32_t FrameIndex, float Value)
@@ -42,6 +47,9 @@ namespace GlareEngine
 			m_RecentHistory[FrameIndex % kHistorySize] = Value;
 			m_ExtendedHistory[FrameIndex % kExtendedHistorySize] = Value;
 			m_Recent = Value;
+			m_LastFrameIndex = FrameIndex;
+			if (m_SampleCount < kExtendedHistorySize)
+				++m_SampleCount;
 
 			uint32_t ValidCount = 0;
 			m_Minimum = FLT_MAX;
@@ -73,6 +81,22 @@ namespace GlareEngine
 		const float* GetHistory(void) const { return m_ExtendedHistory; }
 		uint32_t GetHistoryLength(void) const { return kExtendedHistorySize; }
 
+		void CopyOrderedHistory(std::vector<float>& outHistory) const
+		{
+			outHistory.clear();
+			if (m_SampleCount == 0)
+				return;
+
+			outHistory.reserve(m_SampleCount);
+			uint32_t startIndex = (m_SampleCount < kExtendedHistorySize)
+				? 0
+				: ((m_LastFrameIndex + 1) % kExtendedHistorySize);
+			for (uint32_t i = 0; i < m_SampleCount; ++i)
+			{
+				outHistory.push_back(m_ExtendedHistory[(startIndex + i) % kExtendedHistorySize]);
+			}
+		}
+
 	private:
 		static const uint32_t kHistorySize = 64;
 		static const uint32_t kExtendedHistorySize = 256;
@@ -82,6 +106,8 @@ namespace GlareEngine
 		float m_Average;
 		float m_Minimum;
 		float m_Maximum;
+		uint32_t m_LastFrameIndex;
+		uint32_t m_SampleCount;
 	};
 
 
@@ -126,7 +152,7 @@ namespace GlareEngine
 	{
 	public:
 		NestedTimingTree(const wstring& name, NestedTimingTree* parent = nullptr)
-			: m_Name(name), m_Parent(parent), m_IsExpanded(false) {
+			: m_Name(name), m_Parent(parent), m_StartTick(0), m_EndTick(0), m_IsExpanded(false) {
 		}
 
 		~NestedTimingTree()
@@ -220,7 +246,7 @@ namespace GlareEngine
 
 		void StartTiming(CommandContext* Context)
 		{
-			m_StartTick = (int64_t)GameTimer::TotalTime();
+			m_StartTick = SystemTime::GetCurrentTick();
 			if (Context == nullptr)
 				return;
 
@@ -231,7 +257,7 @@ namespace GlareEngine
 
 		void StopTiming(CommandContext* Context)
 		{
-			m_EndTick = (int64_t)GameTimer::TotalTime();
+			m_EndTick = SystemTime::GetCurrentTick();
 			if (Context == nullptr)
 				return;
 
@@ -248,7 +274,10 @@ namespace GlareEngine
 					node->GatherTimes(FrameIndex);
 				return;
 			}
-			m_CPUTime.RecordStat(FrameIndex, 1000.0f * (float)(m_EndTick - m_StartTick));
+			float cpuMs = (m_EndTick > m_StartTick)
+				? static_cast<float>(SystemTime::TicksToMillisecs(m_EndTick - m_StartTick))
+				: 0.0f;
+			m_CPUTime.RecordStat(FrameIndex, cpuMs);
 			m_GPUTime.RecordStat(FrameIndex, 1000.0f * m_GPUTimer.GetTime());
 
 			for (auto node : m_Children)
@@ -256,6 +285,26 @@ namespace GlareEngine
 
 			m_StartTick = 0;
 			m_EndTick = 0;
+		}
+
+		EngineProfiling::TimingNodeSnapshot BuildSnapshot() const
+		{
+			EngineProfiling::TimingNodeSnapshot snap;
+			snap.Name = WStringToString(m_Name);
+			snap.CpuLastMs = m_CPUTime.GetLast();
+			snap.CpuAvgMs = m_CPUTime.GetAvg();
+			snap.CpuMinMs = m_CPUTime.GetMin();
+			snap.CpuMaxMs = m_CPUTime.GetMax();
+			snap.GpuLastMs = m_GPUTime.GetLast();
+			snap.GpuAvgMs = m_GPUTime.GetAvg();
+			snap.GpuMinMs = m_GPUTime.GetMin();
+			snap.GpuMaxMs = m_GPUTime.GetMax();
+			snap.Children.reserve(m_Children.size());
+			for (const auto* child : m_Children)
+			{
+				snap.Children.push_back(child->BuildSnapshot());
+			}
+			return snap;
 		}
 
 		void SumInclusiveTimes(float& cpuTime, float& gpuTime)
@@ -278,21 +327,51 @@ namespace GlareEngine
 
 			uint32_t FrameIndex = (uint32_t)GlareEngine::Display::GetFrameCount();
 
-				// Begin reading GPU Time Buffer
+			// Begin reading GPU Time Buffer
 			GPUTimeManager::BeginReadBack();
-				// Gather timing data across all profiling nodes
+			// Gather timing data across all profiling nodes
 			sm_RootScope.GatherTimes(FrameIndex);
-				// Record per-frame delta (timer 0-1 bracket the frame)
-			s_FrameDelta.RecordStat(FrameIndex, GPUTimeManager::GetTime(0));
-				// Finish reading GPU Time Buffer
+			// Record per-frame wall delta in milliseconds
+			if (!EngineProfiling::Paused)
+			{
+				float frameMs = Display::GetFrameTime() * 1000.0f;
+				if (frameMs > 0.0f)
+				{
+					s_FrameDelta.RecordStat(FrameIndex, frameMs);
+				}
+			}
+			// Finish reading GPU Time Buffer
 			GPUTimeManager::EndReadBack();
 
-			float TotalCPUTime, TotalGPUTime;
+			if (!EngineProfiling::Paused)
+			{
+				float TotalCPUTime, TotalGPUTime;
 				// Sum inclusive GPU and CPU times for the frame
-			sm_RootScope.SumInclusiveTimes(TotalCPUTime, TotalGPUTime);
+				sm_RootScope.SumInclusiveTimes(TotalCPUTime, TotalGPUTime);
 				// Record total CPU and GPU inclusive times
-			s_TotalCPUTime.RecordStat(FrameIndex, TotalCPUTime);
-			s_TotalGPUTime.RecordStat(FrameIndex, TotalGPUTime);
+				s_TotalCPUTime.RecordStat(FrameIndex, TotalCPUTime);
+				s_TotalGPUTime.RecordStat(FrameIndex, TotalGPUTime);
+			}
+		}
+
+		static EngineProfiling::ProfilingSnapshot CaptureSnapshot()
+		{
+			std::lock_guard<std::mutex> Lock(sm_Mutex);
+			EngineProfiling::ProfilingSnapshot snap;
+			snap.Paused = EngineProfiling::Paused;
+			snap.TotalCpuMs = s_TotalCPUTime.GetAvg();
+			snap.TotalGpuMs = s_TotalGPUTime.GetAvg();
+			snap.FrameTimeLastMs = s_FrameDelta.GetLast();
+			snap.FrameTimeAvgMs = s_FrameDelta.GetAvg();
+			snap.FrameTimeMinMs = s_FrameDelta.GetMin();
+			snap.FrameTimeMaxMs = s_FrameDelta.GetMax();
+			s_FrameDelta.CopyOrderedHistory(snap.FrameTimeHistoryMs);
+			snap.Roots.reserve(sm_RootScope.m_Children.size());
+			for (const auto* child : sm_RootScope.m_Children)
+			{
+				snap.Roots.push_back(child->BuildSnapshot());
+			}
+			return snap;
 		}
 
 		static float GetTotalCPUTime(void) { return s_TotalCPUTime.GetAvg(); }
@@ -345,8 +424,7 @@ namespace GlareEngine
 
 		void Update(void)
 		{
-			if (EngineInput::IsFirstPressed(EngineInput::kStartButton)
-				|| EngineInput::IsFirstPressed(EngineInput::kKey_Space))
+			if (EngineInput::IsFirstPressed(EngineInput::kStartButton))
 			{
 				Paused = !Paused;
 			}
@@ -371,6 +449,21 @@ namespace GlareEngine
 		bool IsPaused()
 		{
 			return Paused;
+		}
+
+		void SetPaused(bool paused)
+		{
+			Paused = paused;
+		}
+
+		void TogglePaused()
+		{
+			Paused = !Paused;
+		}
+
+		ProfilingSnapshot GetSnapshot()
+		{
+			return NestedTimingTree::CaptureSnapshot();
 		}
 	} // EngineProfiling
 

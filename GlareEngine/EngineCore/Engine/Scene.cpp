@@ -311,35 +311,30 @@ void Scene::DrawUI()
 	//Draw UI
 	RenderContext.SetRenderTarget(Display::GetCurrentBuffer().GetRTV());
 	RenderContext.TransitionResource(Display::GetCurrentBuffer(), D3D12_RESOURCE_STATE_RENDER_TARGET, true);
-	m_pGUI->BeginDraw(RenderContext.GetCommandList());
-	
-	if (m_pGUI->GetRenderPipelineIndex()==RenderPipeline::Rasterization
-		|| m_pGUI->GetRenderPipelineIndex()==RenderPipeline::Hybrid)
+	EngineUIDrawCallbacks callbacks;
+	callbacks.DrawSceneObjects = [this]()
 	{
-		//Lighting UI
-		Lighting::DrawUI();
-
-		mPRTManager.DrawUI();
-	
-		for (auto& RenderObject : m_pRenderObjects)
+		if (m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Rasterization ||
+			m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Hybrid)
 		{
-			if (RenderObject->GetVisible())
+			for (auto& RenderObject : m_pRenderObjects)
 			{
-				RenderObject->DrawUI();
+				if (RenderObject->GetVisible())
+				{
+					RenderObject->DrawUI();
+				}
 			}
 		}
-
-		//Post Processing UI
-		ScreenProcessing::DrawUI();
-		//FSR UI
-		m_pFSR->DrawUI();
-	}
-	else // RenderPipeline::RayTracing
+	};
+	callbacks.DrawRenderingSystems = [this]()
 	{
-		
-	}
-	
-	m_pGUI->EndDraw(RenderContext.GetCommandList());
+		Lighting::DrawUI();
+		mPRTManager.DrawUI();
+		ScreenProcessing::DrawUI();
+	};
+
+	m_pGUI->DrawUIFrame(RenderContext.GetCommandList(), callbacks);
+
 	RenderContext.TransitionResource(Display::GetCurrentBuffer(), D3D12_RESOURCE_STATE_PRESENT, true);
 	RenderContext.Finish();
 }
@@ -919,9 +914,10 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 
 			Context.Finish();
 
-#ifdef DEBUG
-			EngineGUI::AddRenderPassVisualizeTexture("FSR Buffer", WStringToString(g_TransparentMaskBuffer.GetName()), g_TransparentMaskBuffer.GetHeight(), g_TransparentMaskBuffer.GetWidth(), g_TransparentMaskBuffer.GetSRV());
-#endif
+			if (EngineGUI::IsRenderPassVisualizeEnabled())
+			{
+				EngineGUI::AddRenderPassVisualizeTexture("FSR Buffer", WStringToString(g_TransparentMaskBuffer.GetName()), g_TransparentMaskBuffer.GetHeight(), g_TransparentMaskBuffer.GetWidth(), g_TransparentMaskBuffer.GetSRV());
+			}
 		}
 	}
 }
@@ -1146,14 +1142,15 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 		}
 		Context.Finish();
 
-#ifdef DEBUG
-		EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[0].GetName()), g_GBuffer[0].GetHeight(), g_GBuffer[0].GetWidth(), g_GBuffer[0].GetSRV());
-		EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[1].GetName()), g_GBuffer[1].GetHeight(), g_GBuffer[1].GetWidth(), g_GBuffer[1].GetSRV());
-		EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[2].GetName()), g_GBuffer[2].GetHeight(), g_GBuffer[2].GetWidth(), g_GBuffer[2].GetSRV());
-		EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[3].GetName()), g_GBuffer[3].GetHeight(), g_GBuffer[3].GetWidth(), g_GBuffer[3].GetSRV());
-		EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[4].GetName()), g_GBuffer[4].GetHeight(), g_GBuffer[4].GetWidth(), g_GBuffer[4].GetSRV());
-		EngineGUI::AddRenderPassVisualizeTexture("FSR Buffer", WStringToString(g_TransparentMaskBuffer.GetName()), g_TransparentMaskBuffer.GetHeight(), g_TransparentMaskBuffer.GetWidth(), g_TransparentMaskBuffer.GetSRV());
-#endif // DEBUG
+		if (EngineGUI::IsRenderPassVisualizeEnabled())
+		{
+			EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[0].GetName()), g_GBuffer[0].GetHeight(), g_GBuffer[0].GetWidth(), g_GBuffer[0].GetSRV());
+			EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[1].GetName()), g_GBuffer[1].GetHeight(), g_GBuffer[1].GetWidth(), g_GBuffer[1].GetSRV());
+			EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[2].GetName()), g_GBuffer[2].GetHeight(), g_GBuffer[2].GetWidth(), g_GBuffer[2].GetSRV());
+			EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[3].GetName()), g_GBuffer[3].GetHeight(), g_GBuffer[3].GetWidth(), g_GBuffer[3].GetSRV());
+			EngineGUI::AddRenderPassVisualizeTexture("GBuffer", WStringToString(g_GBuffer[4].GetName()), g_GBuffer[4].GetHeight(), g_GBuffer[4].GetWidth(), g_GBuffer[4].GetSRV());
+			EngineGUI::AddRenderPassVisualizeTexture("FSR Buffer", WStringToString(g_TransparentMaskBuffer.GetName()), g_TransparentMaskBuffer.GetHeight(), g_TransparentMaskBuffer.GetWidth(), g_TransparentMaskBuffer.GetSRV());
+		}
 	}
 }
 

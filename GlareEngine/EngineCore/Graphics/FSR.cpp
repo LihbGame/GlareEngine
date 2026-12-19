@@ -93,9 +93,10 @@ void FSR::Execute(ComputeContext& Context, ColorBuffer& Input, ColorBuffer& Outp
 		//check Dispatching FSR upscaling failed
 		assert(!!retCode);
 
-#ifdef DEBUG
-		EngineGUI::AddRenderPassVisualizeTexture("FSR DEBUG", WStringToString(g_UnpackVelocityBuffer.GetName()), g_UnpackVelocityBuffer.GetHeight(), g_UnpackVelocityBuffer.GetWidth(), g_UnpackVelocityBuffer.GetSRV());
-#endif
+		if (EngineGUI::IsRenderPassVisualizeEnabled())
+		{
+			EngineGUI::AddRenderPassVisualizeTexture("FSR DEBUG", WStringToString(g_UnpackVelocityBuffer.GetName()), g_UnpackVelocityBuffer.GetHeight(), g_UnpackVelocityBuffer.GetWidth(), g_UnpackVelocityBuffer.GetSRV());
+		}
 	}
 
 	FfxApiResource backbuffer = ffxApiGetResourceDX12(Display::GetCurrentBuffer().GetResource(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ, 0);

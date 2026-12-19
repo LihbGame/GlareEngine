@@ -310,6 +310,18 @@ void App::Startup(void)
 	ID3D12GraphicsCommandList* CommandList = InitializeContext.GetCommandList();
 	//UI Init
 	mEngineUI = make_unique<EngineGUI>(CommandList);
+	mEngineUI->RegisterConsoleCommand("hideui", "Toggle all debug UI visibility (same as F1)", [this](const std::string&)
+	{
+		mIsHideUI = !mIsHideUI;
+	});
+	mEngineUI->RegisterConsoleCommand("resetcam", "Reset camera position and orientation", [this](const std::string&)
+	{
+		if (mCamera)
+		{
+			mCamera->LookAt(XMFLOAT3(300, 200, -30), XMFLOAT3(0, 200, 0), XMFLOAT3(0, 1, 0));
+			EngineLog::AddLogUtf8(EngineLogLevel::Info, "Camera reset to default view.");
+		}
+	});
 	//Scene Manager
 	mSceneManager = make_unique<SceneManager>(CommandList);
 
@@ -393,34 +405,38 @@ void App::UpdateCamera(float DeltaTime)
 {
 	mCameraSpeed = mEngineUI->GetCameraModeSpeed();
 
-	if (EngineInput::IsPressed(GInput::kKey_W))
+	const bool uiCapturesKeyboard = !mIsHideUI && mEngineUI && mEngineUI->WantCaptureKeyboard();
+	if (!uiCapturesKeyboard)
 	{
-		mCamera->Walk(mCameraSpeed);
-	}
+		if (EngineInput::IsPressed(GInput::kKey_W))
+		{
+			mCamera->Walk(mCameraSpeed);
+		}
 
-	if (EngineInput::IsPressed(GInput::kKey_S))
-	{
-		mCamera->Walk(-mCameraSpeed );
-	}
+		if (EngineInput::IsPressed(GInput::kKey_S))
+		{
+			mCamera->Walk(-mCameraSpeed);
+		}
 
-	if (EngineInput::IsPressed(GInput::kKey_A))
-	{
-		mCamera->Strafe(-mCameraSpeed);
-	}
+		if (EngineInput::IsPressed(GInput::kKey_A))
+		{
+			mCamera->Strafe(-mCameraSpeed);
+		}
 
-	if (EngineInput::IsPressed(GInput::kKey_D))
-	{
-		mCamera->Strafe(mCameraSpeed);
-	}
+		if (EngineInput::IsPressed(GInput::kKey_D))
+		{
+			mCamera->Strafe(mCameraSpeed);
+		}
 
-	if (EngineInput::IsPressed(GInput::kKey_Lcontrol))
-	{
-		mCamera->Down(mCameraSpeed);
-	}
+		if (EngineInput::IsPressed(GInput::kKey_Lcontrol))
+		{
+			mCamera->Down(mCameraSpeed);
+		}
 
-	if (EngineInput::IsPressed(GInput::kKey_Space))
-	{
-		mCamera->Up(mCameraSpeed);
+		if (EngineInput::IsPressed(GInput::kKey_Space))
+		{
+			mCamera->Up(mCameraSpeed);
+		}
 	}
 
 	mEngineUI->SetCameraPosition(mCamera->GetPosition3f());
@@ -448,6 +464,10 @@ void App::RenderUI()
 	if (!mIsHideUI)
 	{
 		EngineGlobal::gCurrentScene->DrawUI();
+	}
+	else if (mEngineUI)
+	{
+		EngineGUI::SetRenderPassVisualizeEnabled(false);
 	}
 }
 
@@ -478,8 +498,12 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 LRESULT App::MsgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	//UI MSG
-	ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+	// UI MSG
+	LRESULT uiResult = ImGui_ImplWin32_WndProcHandler(hwnd, msg, wParam, lParam);
+	if (msg == WM_SETCURSOR && uiResult != 0 && mCursorType == CursorType::Count)
+	{
+		return TRUE;
+	}
 	return GameApp::MsgProc(hwnd, msg, wParam, lParam);
 }
 
@@ -488,22 +512,32 @@ void App::OnMouseDown(WPARAM btnState, int x, int y)
 {
 	mLastMousePos.x = x;
 	mLastMousePos.y = y;
-	SetCapture(g_hWnd);
+	if (mIsHideUI || !mEngineUI || !mEngineUI->WantCaptureMouse())
+	{
+		SetCapture(g_hWnd);
+	}
 }
 
 void App::OnMouseUp(WPARAM btnState, int x, int y)
 {
-	
-	ReleaseCapture();
+	if (GetCapture() == g_hWnd)
+	{
+		ReleaseCapture();
+	}
 }
 
 void App::OnMouseMove(WPARAM btnState, int x, int y)
 {
 	if ((btnState & MK_RBUTTON) != 0)
 	{
-		if (x >= mClientRect.left && y >= mClientRect.top
-			&& y <= (mClientRect.top + (mClientRect.bottom - mClientRect.top))
-			&& x <= (mClientRect.left + (mClientRect.right - mClientRect.left)))
+		bool inViewport = mIsHideUI;
+		if (!inViewport && mEngineUI && !mEngineUI->WantCaptureMouse())
+		{
+			const D3D12_RECT vp = mEngineUI->GetViewportRect();
+			inViewport = (x >= vp.left && x <= vp.right && y >= vp.top && y <= vp.bottom);
+		}
+
+		if (inViewport)
 		{
 			float dx = XMConvertToRadians(0.25f * static_cast<float>(x - mLastMousePos.x));
 			float dy = XMConvertToRadians(0.25f * static_cast<float>(y - mLastMousePos.y));

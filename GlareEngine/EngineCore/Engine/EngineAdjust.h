@@ -11,10 +11,21 @@ namespace GlareEngine
 	class VariableGroup;
 
 
+	class EngineVar;
+
 	namespace EngineAdjust
 	{
 		void Initialize(void);
 		void Update(float frameTime);
+
+		struct VariableVisitor
+		{
+			std::function<bool(const std::string& groupName)> BeginGroup;
+			std::function<void()> EndGroup;
+			std::function<void(const std::string& name, EngineVar* var)> VisitVar;
+		};
+
+		void TraverseVariables(const VariableVisitor& visitor);
 
 	} // namespace EngineAdjust
 
@@ -60,6 +71,8 @@ namespace GlareEngine
 		virtual std::string ToString(void) const override;
 		virtual void SetValue(FILE* file, const std::string& setting) override;
 
+		bool& GetValue() { return m_Flag; }
+
 	private:
 		bool m_Flag;
 	};
@@ -80,6 +93,7 @@ namespace GlareEngine
 
 		float GetMinValue()const { return m_MinValue; }
 		float GetMaxValue()const { return m_MaxValue; }
+		float GetStepSize()const { return m_StepSize; }
 		float& GetValue() { return m_Value; }
 	protected:
 		float Clamp(float val) { return val > m_MaxValue ? m_MaxValue : val < m_MinValue ? m_MinValue : val; }
@@ -116,6 +130,7 @@ namespace GlareEngine
 
 		int32_t GetMinValue()const { return m_MinValue; }
 		int32_t GetMaxValue()const { return m_MaxValue; }
+		int32_t GetStepSize()const { return m_StepSize; }
 		int32_t& GetValue() { return m_Value; }
 
 		virtual std::string ToString(void) const override;
@@ -146,6 +161,9 @@ namespace GlareEngine
 		virtual void SetValue(FILE* file, const std::string& setting) override;
 
 		void SetListLength(int32_t listLength) { m_EnumLength = listLength; m_Value = Clamp(m_Value); }
+		int32_t GetListLength() const { return m_EnumLength; }
+		const char** GetLabels() const { return m_EnumLabels; }
+		int32_t& GetValue() { return m_Value; }
 
 	private:
 		int32_t Clamp(int32_t val) { return val < 0 ? 0 : val >= m_EnumLength ? m_EnumLength - 1 : val; }

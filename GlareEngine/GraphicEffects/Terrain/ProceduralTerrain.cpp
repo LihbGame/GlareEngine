@@ -665,8 +665,9 @@ void ProceduralTerrain::Update(float dt, GraphicsContext* Context)
 
     UpdateCulling(Context);
 
-#ifdef DEBUG
-    // Register first committed tile textures in debug visualization panel
+    if (EngineGUI::IsRenderPassVisualizeEnabled())
+    {
+        // Register first committed tile textures in debug visualization panel
     const auto& debugRenderTiles = mCommittedRenderTiles;
     if (!debugRenderTiles.empty())
     {
@@ -689,8 +690,8 @@ void ProceduralTerrain::Update(float dt, GraphicsContext* Context)
             256.0f,
             256.0f,
             GetCullingDebugSRV());
+        }
     }
-#endif
 }
 
 void ProceduralTerrain::UpdateConstantBuffer()

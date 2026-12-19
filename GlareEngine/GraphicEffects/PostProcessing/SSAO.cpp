@@ -105,9 +105,10 @@ void SSAO::Render(GraphicsContext& Context, MainConstants& RenderData)
 		Context.ClearUAV(g_SSAOFullScreen);
 	}
 
-#ifdef DEBUG
-	EngineGUI::AddRenderPassVisualizeTexture("SSAO", WStringToString(g_SSAOFullScreen.GetName()), g_SSAOFullScreen.GetHeight(), g_SSAOFullScreen.GetWidth(), g_SSAOFullScreen.GetSRV());
-#endif
+	if (EngineGUI::IsRenderPassVisualizeEnabled())
+	{
+		EngineGUI::AddRenderPassVisualizeTexture("SSAO", WStringToString(g_SSAOFullScreen.GetName()), g_SSAOFullScreen.GetHeight(), g_SSAOFullScreen.GetWidth(), g_SSAOFullScreen.GetSRV());
+	}
 }
 
 void SSAO::DrawUI()

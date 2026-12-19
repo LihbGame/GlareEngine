@@ -562,14 +562,15 @@ void ScreenProcessing::Render(const Camera& camera)
 	//	CopyBackBufferForNotHDRUAVSupport(Context);
 	//}
 
-#ifdef DEBUG
-	EngineGUI::AddRenderPassVisualizeTexture("Scene Color", WStringToString(g_SceneColorBuffer.GetName()), g_SceneColorBuffer.GetHeight(), g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetSRV());
-	EngineGUI::AddRenderPassVisualizeTexture("Scene Color", WStringToString(g_LumaBuffer.GetName()), g_LumaBuffer.GetHeight(), g_LumaBuffer.GetWidth(), g_LumaBuffer.GetSRV());
-	EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV1[0].GetName()), g_aBloomUAV1[0].GetHeight(), g_aBloomUAV1[0].GetWidth(), g_aBloomUAV1[0].GetSRV());
-	EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV2[0].GetName()), g_aBloomUAV2[0].GetHeight(), g_aBloomUAV2[0].GetWidth(), g_aBloomUAV2[0].GetSRV());
-	EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV3[0].GetName()), g_aBloomUAV3[0].GetHeight(), g_aBloomUAV3[0].GetWidth(), g_aBloomUAV3[0].GetSRV());
-	EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV4[0].GetName()), g_aBloomUAV4[0].GetHeight(), g_aBloomUAV4[0].GetWidth(), g_aBloomUAV4[0].GetSRV());
-#endif
+	if (EngineGUI::IsRenderPassVisualizeEnabled())
+	{
+		EngineGUI::AddRenderPassVisualizeTexture("Scene Color", WStringToString(g_SceneColorBuffer.GetName()), g_SceneColorBuffer.GetHeight(), g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetSRV());
+		EngineGUI::AddRenderPassVisualizeTexture("Scene Color", WStringToString(g_LumaBuffer.GetName()), g_LumaBuffer.GetHeight(), g_LumaBuffer.GetWidth(), g_LumaBuffer.GetSRV());
+		EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV1[0].GetName()), g_aBloomUAV1[0].GetHeight(), g_aBloomUAV1[0].GetWidth(), g_aBloomUAV1[0].GetSRV());
+		EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV2[0].GetName()), g_aBloomUAV2[0].GetHeight(), g_aBloomUAV2[0].GetWidth(), g_aBloomUAV2[0].GetSRV());
+		EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV3[0].GetName()), g_aBloomUAV3[0].GetHeight(), g_aBloomUAV3[0].GetWidth(), g_aBloomUAV3[0].GetSRV());
+		EngineGUI::AddRenderPassVisualizeTexture("Bloom", WStringToString(g_aBloomUAV4[0].GetName()), g_aBloomUAV4[0].GetHeight(), g_aBloomUAV4[0].GetWidth(), g_aBloomUAV4[0].GetSRV());
+	}
 
 	Context.Finish();
 }
@@ -949,9 +950,10 @@ void ScreenProcessing::LinearizeZ(ComputeContext& Context, DepthBuffer& Depth, C
 
 	Context.Dispatch2D(LinearDepth.GetWidth(), LinearDepth.GetHeight(), 16, 16);
 
-#ifdef DEBUG
-	EngineGUI::AddRenderPassVisualizeTexture("Linear Z", WStringToString(g_LinearDepth[0].GetName()), g_LinearDepth[0].GetHeight(), g_LinearDepth[0].GetWidth(), g_LinearDepth[0].GetSRV());
-#endif // DEBUG
+	if (EngineGUI::IsRenderPassVisualizeEnabled())
+	{
+		EngineGUI::AddRenderPassVisualizeTexture("Linear Z", WStringToString(g_LinearDepth[0].GetName()), g_LinearDepth[0].GetHeight(), g_LinearDepth[0].GetWidth(), g_LinearDepth[0].GetSRV());
+	}
 }
 
 bool ScreenProcessing::IsMSAA()

@@ -4,6 +4,7 @@
 #include "Graphics/Color.h"
 #include "Graphics/GraphicsCore.h"
 #include "Graphics/CommandContext.h"
+#include <deque>
 
 using namespace std;
 using namespace GlareEngine;
@@ -14,8 +15,7 @@ namespace GlareEngine
 
 	namespace EngineAdjust
 	{
-		//延迟注册。在将一些对象添加到图之前，
-		//已经构造了一些对象(由于初始化顺序不可靠)。 
+		// Deferred registration for variables constructed before EngineAdjust::Initialize().
 		enum { kMaxUnregisteredTweaks = 1024 };
 		char s_UnregisteredPath[kMaxUnregisteredTweaks][128];
 		EngineVar* s_UnregisteredVariable[kMaxUnregisteredTweaks] = { nullptr };
@@ -28,12 +28,10 @@ namespace GlareEngine
 
 		EngineVar* sm_SelectedVariable = nullptr;
 		bool sm_IsVisible = false;
-		//var group
-		vector<VariableGroup> g_Var;
 	}
 
 
-	//不向公众开放。当调节器的路径包含组名时，将自动创建组。 
+	// Internal variable group; automatically created from '/' separated paths.
 	class VariableGroup : public EngineVar
 	{
 	public:
@@ -68,6 +66,33 @@ namespace GlareEngine
 
 		virtual void SetValue(FILE*, const std::string&) override {}
 
+		void Traverse(const EngineAdjust::VariableVisitor& visitor) const
+		{
+			for (const auto& entry : m_Children)
+			{
+				const std::string& name = entry.first;
+				EngineVar* child = entry.second;
+				if (!child)
+					continue;
+
+				if (auto* subGroup = dynamic_cast<VariableGroup*>(child))
+				{
+					bool enter = !visitor.BeginGroup || visitor.BeginGroup(name);
+					if (enter)
+					{
+						subGroup->Traverse(visitor);
+						if (visitor.EndGroup)
+							visitor.EndGroup();
+					}
+				}
+				else if (!name.empty() && name != " ")
+				{
+					if (visitor.VisitVar)
+						visitor.VisitVar(name, child);
+				}
+			}
+		}
+
 		static VariableGroup sm_RootGroup;
 
 	private:
@@ -80,12 +105,15 @@ namespace GlareEngine
 
 	VariableGroup* EngineAdjust::DynamicVariable()
 	{
-		static int index = 0;
-		if (g_Var.size() <= index)
-		{
-			g_Var.resize(index + 100);
-		}
-		return &g_Var[index++];
+		// Stable storage so VariableGroup* pointers remain valid across growth
+		static std::deque<VariableGroup> s_Groups;
+		s_Groups.emplace_back();
+		return &s_Groups.back();
+	}
+
+	void EngineAdjust::TraverseVariables(const VariableVisitor& visitor)
+	{
+		VariableGroup::sm_RootGroup.Traverse(visitor);
 	}
 
 	void EngineAdjust::Initialize(void)
@@ -105,11 +133,17 @@ namespace GlareEngine
 
 	void EngineAdjust::RegisterVariable(const string& path, EngineVar& var)
 	{
+		if (path.empty() || path == " ")
+			return;
+
 		if (s_UnregisteredCount >= 0)
 		{
-			int32_t Idx = s_UnregisteredCount++;
-			strcpy_s(s_UnregisteredPath[Idx], path.c_str());
-			s_UnregisteredVariable[Idx] = &var;
+			if (s_UnregisteredCount < kMaxUnregisteredTweaks)
+			{
+				int32_t Idx = s_UnregisteredCount++;
+				strncpy_s(s_UnregisteredPath[Idx], path.c_str(), _TRUNCATE);
+				s_UnregisteredVariable[Idx] = &var;
+			}
 		}
 		else
 		{
@@ -324,7 +358,7 @@ namespace GlareEngine
 		std::string pattern = "\n " + setting + ": %s";
 		char valstr[6];
 
-		// 在文件中搜索与该设置的名称匹配的条目
+		// Search the file for an entry matching the setting name
 		fscanf_s(file, pattern.c_str(), valstr, _countof(valstr));
 
 		// Look for one of the many affirmations

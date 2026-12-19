@@ -81,10 +81,10 @@ namespace GlareEngine
 		{
 			HINSTANCE hInst = hand;
 
-			gCursor = LoadCursorFromFileA(CURSOR_NAME);
-			gCursorSizeNWSE = LoadCursorFromFileA(CURSOR_SIZENWSE);
-			gCursorSizeNS = LoadCursorFromFileA(CURSOR_SIZENS);
-			gCursorSizeWE = LoadCursorFromFileA(CURSOR_SIZEWE);
+			gCursor = LoadCursor(nullptr, IDC_ARROW);
+			gCursorSizeNWSE = LoadCursor(nullptr, IDC_SIZENWSE);
+			gCursorSizeNS = LoadCursor(nullptr, IDC_SIZENS);
+			gCursorSizeWE = LoadCursor(nullptr, IDC_SIZEWE);
 
 			// Register class
 			WNDCLASSEX wcex;
@@ -106,14 +106,56 @@ namespace GlareEngine
 				MessageBox(0, L"RegisterClass Failed.", 0, 0);
 				return;
 			}
-			// Create window
-			RECT rc = { 0, 0,(LONG)g_DisplayWidth, (LONG)g_DisplayHeight };
+			// Create window sized as large as possible within monitor work area while preserving 16:9 aspect ratio
 			const DWORD style = viewer ? WS_OVERLAPPEDWINDOW : WS_THICKFRAME | WS_MAXIMIZEBOX | WS_POPUPWINDOW;
-			AdjustWindowRect(&rc, style, false);
 
+			RECT workArea = {};
+			if (!viewer && SystemParametersInfo(SPI_GETWORKAREA, 0, &workArea, 0))
+			{
+				const int workW = workArea.right - workArea.left;
+				const int workH = workArea.bottom - workArea.top;
 
-			g_hWnd = CreateWindow(className, className, style, 100, 100,
-				rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hInst, nullptr);
+				RECT frameRect = { 0, 0, 0, 0 };
+				AdjustWindowRect(&frameRect, style, FALSE);
+				const int frameW = frameRect.right - frameRect.left;
+				const int frameH = frameRect.bottom - frameRect.top;
+
+				// Use ~82% of monitor work area while preserving the exact 16:9 aspect ratio
+				const double workAreaScale = 0.82;
+				const int maxClientW = (std::min)(3840, (std::max)(800, static_cast<int>(workW * workAreaScale) - frameW));
+				const int maxClientH = (std::min)(2160, (std::max)(450, static_cast<int>(workH * workAreaScale) - frameH));
+
+				const double targetAspect = static_cast<double>(DEAFAULT_DISPLAY_SIZE_X) / static_cast<double>(DEAFAULT_DISPLAY_SIZE_Y);
+				int clientW = maxClientW;
+				int clientH = static_cast<int>(clientW / targetAspect);
+				if (clientH > maxClientH)
+				{
+					clientH = maxClientH;
+					clientW = static_cast<int>(clientH * targetAspect);
+				}
+
+				// Keep even dimensions for swapchain / upscaler alignment
+				clientW &= ~1;
+				clientH &= ~1;
+
+				g_DisplayWidth = static_cast<uint32_t>(clientW);
+				g_DisplayHeight = static_cast<uint32_t>(clientH);
+			}
+
+			RECT rc = { 0, 0, static_cast<LONG>(g_DisplayWidth), static_cast<LONG>(g_DisplayHeight) };
+			AdjustWindowRect(&rc, style, FALSE);
+			const int winW = rc.right - rc.left;
+			const int winH = rc.bottom - rc.top;
+			int posX = 100;
+			int posY = 100;
+			if (!viewer && (workArea.right > workArea.left) && (workArea.bottom > workArea.top))
+			{
+				posX = workArea.left + ((workArea.right - workArea.left) - winW) / 2;
+				posY = workArea.top + ((workArea.bottom - workArea.top) - winH) / 2;
+			}
+
+			g_hWnd = CreateWindow(className, className, style, posX, posY,
+				winW, winH, nullptr, nullptr, hInst, nullptr);
 
 			assert(g_hWnd != 0);
 		}
@@ -130,6 +172,10 @@ namespace GlareEngine
 
 		void InitializeApplication(GameApp& Game, bool vulkanPresent, bool& started)
 		{
+			// Sync initial client size with the created window
+			Game.mClientWidth = Display::g_DisplayWidth;
+			Game.mClientHeight = Display::g_DisplayHeight;
+
 			//Core Initialize
 			Display::Initialize(vulkanPresent);
 			EngineInput::Initialize();
@@ -487,7 +533,9 @@ namespace GlareEngine
 				OnMouseDown(wParam, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
 				SystemParametersInfo(SPI_SETDRAGFULLWINDOWS, true, NULL, 0);
 				//Drag-and-drop window implementation in the client area
-				if (GET_Y_LPARAM(lParam) < 35 && GET_X_LPARAM(lParam) < (int)mClientWidth - 170)
+				if (GET_Y_LPARAM(lParam) < static_cast<int>(MainMenuBarHeight) &&
+					GET_X_LPARAM(lParam) < (int)mClientWidth - 175 &&
+					EngineGUI::CanDragTitleBar())
 				{
 					ReleaseCapture();
 					SendMessage(g_hWnd, WM_NCLBUTTONDOWN, HTCAPTION, NULL);

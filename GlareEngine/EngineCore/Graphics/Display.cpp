@@ -22,8 +22,8 @@
 #include "CompiledShaders/BufferCopyPS.h"
 #include "CompiledShaders/PresentHDRPS.h"
 
-// ¸Ãºê¾ö¶¨ÊÇ·ñ¼ì²âÊÇ·ñÓĞ HDR ÏÔÊ¾²¢ÆôÓÃ HDR10 Êä³ö¡£
-// Ä¿Ç°£¬ÔÚÆôÓÃ HDR ÏÔÊ¾µÄÇé¿öÏÂ£¬ÏñËØ·Å´ó¹¦ÄÜ±»ÆÆ»µ¡£
+// è¯¥å®å†³å®šæ˜¯å¦æ£€æµ‹æ˜¯å¦æœ‰ HDR æ˜¾ç¤ºå¹¶å¯ç”¨ HDR10 è¾“å‡ºã€‚
+// ç›®å‰ï¼Œåœ¨å¯ç”¨ HDR æ˜¾ç¤ºçš„æƒ…å†µä¸‹ï¼Œåƒç´ æ”¾å¤§åŠŸèƒ½è¢«ç ´åã€‚
 #define CONDITIONALLY_ENABLE_HDR_OUTPUT 1
 
 
@@ -176,7 +176,7 @@ namespace GlareEngine
 
 	void Display::CheckHDRSupport()
 	{
-		//¼ì²éÊÇ·ñÖ§³ÖHDR
+		//æ£€æŸ¥æ˜¯å¦æ”¯æŒHDR
 #if CONDITIONALLY_ENABLE_HDR_OUTPUT && defined(NTDDI_WIN10_RS2) && (NTDDI_VERSION >= NTDDI_WIN10_RS2)
 		{
 			IDXGISwapChain4* swapChain = GetSwapChain();
@@ -386,15 +386,15 @@ namespace GlareEngine
 
 		if (s_EnableVSync)
 		{
-			// ÆôÓÃ VSync ºó£¬Ö¡Ö®¼äµÄÊ±¼ä²½³¤±äÎª 16.666 ms µÄ±¶Êı¡£ 
-			//ÎÒÃÇĞèÒªÌí¼ÓÂß¼­ÒÔÔÚ 1 ºÍ 2£¨»ò 3 ¸ö×Ö¶Î£©Ö®¼ä±ä»¯¡£ 
-			//Õâ¸öÔöÁ¿Ê±¼ä»¹¾ö¶¨ÁËÇ°Ò»Ö¡Ó¦¸ÃÏÔÊ¾¶à³¤Ê±¼ä£¨¼´µ±Ç°¼ä¸ô£©¡£
+			// å¯ç”¨ VSync åï¼Œå¸§ä¹‹é—´çš„æ—¶é—´æ­¥é•¿å˜ä¸º 16.666 ms çš„å€æ•°ã€‚ 
+			//æˆ‘ä»¬éœ€è¦æ·»åŠ é€»è¾‘ä»¥åœ¨ 1 å’Œ 2ï¼ˆæˆ– 3 ä¸ªå­—æ®µï¼‰ä¹‹é—´å˜åŒ–ã€‚ 
+			//è¿™ä¸ªå¢é‡æ—¶é—´è¿˜å†³å®šäº†å‰ä¸€å¸§åº”è¯¥æ˜¾ç¤ºå¤šé•¿æ—¶é—´ï¼ˆå³å½“å‰é—´éš”ï¼‰ã€‚
 			s_FrameTime = (s_LimitTo30Hz ? 2.0f : 1.0f) / 60.0f;
 		}
 		else
 		{
-			//×ÔÓÉÔËĞĞÊ±£¬±£Áô×î½üµÄ×ÜÖ¡Ê±¼ä×÷ÎªÏÂÒ»Ö¡Ä£ÄâµÄÊ±¼ä²½³¤¡£ 
-			//Õâ²»ÊÇ·Ç³£×¼È·£¬µ«¼ÙÉèÖ¡Ê±¼äÆ½»¬±ä»¯£¬ËüÓ¦¸Ã×ã¹»½Ó½ü¡£
+			//è‡ªç”±è¿è¡Œæ—¶ï¼Œä¿ç•™æœ€è¿‘çš„æ€»å¸§æ—¶é—´ä½œä¸ºä¸‹ä¸€å¸§æ¨¡æ‹Ÿçš„æ—¶é—´æ­¥é•¿ã€‚ 
+			//è¿™ä¸æ˜¯éå¸¸å‡†ç¡®ï¼Œä½†å‡è®¾å¸§æ—¶é—´å¹³æ»‘å˜åŒ–ï¼Œå®ƒåº”è¯¥è¶³å¤Ÿæ¥è¿‘ã€‚
 			s_FrameTime = CurrentTick - s_FrameStartTick;
 		}
 
@@ -440,9 +440,9 @@ namespace GlareEngine
 
 		static int logRenderResolutionIndex = EngineLog::AddLog(L"Changing Render resolution to %ux%u", g_RenderWidth, g_RenderHeight);
 
-		EngineLog::ReplaceLog(logRenderResolutionIndex - 1, (wchar_t*)L"Changing Render resolution to %ux%u", g_RenderWidth, g_RenderHeight);
+		EngineLog::ReplaceLog(logRenderResolutionIndex - 1, L"Changing Render resolution to %ux%u", g_RenderWidth, g_RenderHeight);
 
-		EngineLog::ReplaceLog(logIndex - 1, (wchar_t*)L"Changing Display resolution to %ux%u", g_DisplayWidth, g_DisplayHeight);
+		EngineLog::ReplaceLog(logIndex - 1, L"Changing Display resolution to %ux%u", g_DisplayWidth, g_DisplayHeight);
 
 		//g_PreDisplayBuffer.Create(L"PreDisplay Buffer", width, height, 1, g_SwapChainFormat);
 
