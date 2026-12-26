@@ -98,6 +98,8 @@ private:
 	unique_ptr<CSky> mSky;
 	//Procedural Terrain
 	unique_ptr<ProceduralTerrain> mProceduralTerrain;
+	// The demo starts in a non-terrain scene, so the saved setting initially belongs to Terrain.
+	bool mInactiveTiledLighting = false;
 	//Shadow map
 	unique_ptr<ShadowMap> mShadowMap;
 	//UI
@@ -190,6 +192,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			}
 			else if (scene->GetName() == "Terrain")
 			{
+				scene->UseTerrainShadowProfile = true;
 				SceneLights[0].Strength = { 3.5f, 3.5f, 3.5f };
 				SceneLights[1].Strength = { 1.5f, 1.5f, 1.5f };
 				SceneLights[2].Strength = { 1.5f, 1.5f, 1.5f };
@@ -355,6 +358,10 @@ void App::UpdateSceneState(float DeltaTime)
 	Scene* selectedScene = gScenes[mEngineUI->GetSceneIndex()];
 	if (selectedScene->LoadingFinish && EngineGlobal::gCurrentScene != selectedScene)
 	{
+		// Keep the terrain toggle independent of the shared setting for all other scenes.
+		if ((EngineGlobal::gCurrentScene->GetName() == "Terrain") != (selectedScene->GetName() == "Terrain"))
+			std::swap(Lighting::bEnableTiledBaseLight, mInactiveTiledLighting);
+
 		EngineGlobal::gCurrentScene = selectedScene;
 		EngineGlobal::gCurrentScene->ResizeViewport(Display::g_RenderWidth, Display::g_RenderHeight);
 	}

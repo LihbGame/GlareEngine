@@ -64,6 +64,8 @@ float4 main(ClipmapDomainOut pin) : SV_TARGET
     // Simple directional light for forward path
     float3 lightDir = normalize(float3(0.5, 0.8, 0.3));
     float shadow = CalcCascadedShadowFactor(pin.PosW);
+    if (gCSMDebugMode != 0)
+        return float4(CSMDebugColor(pin.PosW, shadow), 1.0f);
     float3 lit = mat.Albedo * max(dot(bumpedNormalW, lightDir), 0.3);
     lit *= lerp(1.0f, shadow, gShadowIntensity);
 

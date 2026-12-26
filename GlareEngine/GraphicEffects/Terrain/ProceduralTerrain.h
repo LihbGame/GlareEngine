@@ -63,6 +63,7 @@ private:
     GraphicsPSO     mTerrainDeferredPSO;
     GraphicsPSO     mTerrainShadowPSO;          // Z-prepass (reversed depth, scene depth buffer)
     GraphicsPSO     mTerrainCastShadowPSO;      // Shadow map pass (standard depth, D32 shadow buffer)
+    GraphicsPSO     mTerrainCastShadowLowBiasPSO;
     GraphicsPSO     mTerrainPSO_Wireframe;
     GraphicsPSO     mTerrainDeferredPSO_Wireframe;
     GraphicsPSO     mTerrainShadowPSO_Wireframe;

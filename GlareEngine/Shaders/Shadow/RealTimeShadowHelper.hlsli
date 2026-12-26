@@ -1,8 +1,7 @@
 #include "../Misc/PBRLighting.hlsli"
 
-uint SelectCSMCascade(float3 worldPos)
+uint SelectCSMCascade(float viewDepth)
 {
-    float viewDepth = mul(float4(worldPos, 1.0f), gView).z;
     uint cascadeIndex = 0;
 
     if (gCSMCascadeCount > 1 && viewDepth > gCSMCascadeSplits.x)
@@ -21,9 +20,12 @@ uint SelectCSMCascade(float3 worldPos)
     return min(cascadeIndex, (uint)max(gCSMCascadeCount - 1, 0));
 }
 
-float SampleCSMShadowMap(uint cascadeIndex, float3 shadowCoord)
+float SampleCSMShadowMap(uint cascadeIndex, float3 worldPos, out bool valid)
 {
-    if (any(shadowCoord.xy < 0.0f) || any(shadowCoord.xy > 1.0f) || shadowCoord.z < 0.0f || shadowCoord.z > 1.0f)
+    float4 shadowPosH = mul(float4(worldPos, 1.0f), gCSMShadowTransform[cascadeIndex]);
+    float3 shadowCoord = shadowPosH.xyz / shadowPosH.w;
+    valid = all(shadowCoord >= 0.0f) && all(shadowCoord <= 1.0f);
+    if (!valid)
     {
         return 1.0f;
     }
@@ -34,6 +36,23 @@ float SampleCSMShadowMap(uint cascadeIndex, float3 shadowCoord)
 
     float2 texelSize = 1.0f / float2(width, height);
     float percentLit = 0.0f;
+    // Four bilinear comparisons keep the filter footprint tight on steep terrain.
+    [branch]
+    if (gTerrainCSMEnabled != 0)
+    {
+        const float2 taps[4] = {
+            float2(-0.5f, -0.5f), float2(0.5f, -0.5f),
+            float2(-0.5f,  0.5f), float2(0.5f,  0.5f)
+        };
+        [unroll]
+        for (int tap = 0; tap < 4; ++tap)
+        {
+            percentLit += gSRVMap[NonUniformResourceIndex(shadowMapIndex)].SampleCmpLevelZero(
+                gSamplerShadow, shadowCoord.xy + taps[tap] * texelSize, shadowCoord.z).r;
+        }
+        return percentLit * 0.25f;
+    }
+
     const float2 offsets[9] =
     {
         float2(-1.0f, -1.0f), float2(0.0f, -1.0f), float2(1.0f, -1.0f),
@@ -51,14 +70,49 @@ float SampleCSMShadowMap(uint cascadeIndex, float3 shadowCoord)
     return saturate(percentLit / 9.0f);
 }
 
-float CalcCascadedShadowFactor(float3 worldPos)
+float CascadeBlendWeight(uint cascadeIndex, float viewDepth)
 {
-    uint cascadeIndex = SelectCSMCascade(worldPos);
-    float4 shadowPosH = mul(float4(worldPos, 1.0f), gCSMShadowTransform[cascadeIndex]);
-    shadowPosH.xyz /= shadowPosH.w;
-    return SampleCSMShadowMap(cascadeIndex, shadowPosH.xyz);
+    if (gCSMBlendFraction <= 0.0f || cascadeIndex + 1 >= (uint)gCSMCascadeCount)
+        return 0.0f;
+
+    float start = max(gNearZ, 0.1f);
+    if (cascadeIndex > 0)
+        start = gCSMCascadeSplits[cascadeIndex - 1];
+    float end = gCSMCascadeSplits[cascadeIndex];
+    return smoothstep(end - (end - start) * gCSMBlendFraction, end, viewDepth);
 }
 
+float CalcCascadedShadowFactor(float3 worldPos)
+{
+    float viewDepth = mul(float4(worldPos, 1.0f), gView).z;
+    uint cascadeIndex = SelectCSMCascade(viewDepth);
+    bool valid;
+    float visibility = SampleCSMShadowMap(cascadeIndex, worldPos, valid);
+    float weight = CascadeBlendWeight(cascadeIndex, viewDepth);
+    [branch]
+    if (weight > 0.0f)
+    {
+        bool nextValid;
+        float nextVisibility = SampleCSMShadowMap(cascadeIndex + 1, worldPos, nextValid);
+        if (nextValid)
+            return valid ? lerp(visibility, nextVisibility, weight) : nextVisibility;
+    }
+    return visibility;
+}
+
+float3 CSMDebugColor(float3 worldPos, float visibility)
+{
+    if (gCSMDebugMode == 2)
+        return visibility.xxx;
+
+    const float3 colors[4] = {
+        float3(0.12, 0.8, 0.25), float3(0.1, 0.45, 1.0),
+        float3(1.0, 0.6, 0.05), float3(0.95, 0.15, 0.25)
+    };
+    float viewDepth = mul(float4(worldPos, 1.0f), gView).z;
+    uint index = SelectCSMCascade(viewDepth);
+    return lerp(colors[index], colors[min(index + 1, 3u)], CascadeBlendWeight(index, viewDepth));
+}
 
 //---------------------------------------------------------------------------------------
 // PCF for shadow mapping.

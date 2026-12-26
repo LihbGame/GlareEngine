@@ -246,7 +246,8 @@ void EngineGUI::InitGUI()
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	ImGuiIO& io = ImGui::GetIO();
-	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	// Passive panel focus must not consume the camera keys.
+	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavNoCaptureKeyboard;
 
 	ID3D12DescriptorHeap* descriptorHeap = mGUISrvDescriptorHeap.GetHeapPointer();
 
@@ -550,9 +551,11 @@ bool EngineGUI::WantCaptureMouse() const
 
 bool EngineGUI::WantCaptureKeyboard() const
 {
-	if (!ImGui::GetCurrentContext())
+	ImGuiContext* ctx = ImGui::GetCurrentContext();
+	if (!ctx)
 		return false;
-	return ImGui::GetIO().WantCaptureKeyboard;
+	// Active widgets and open menus still own input even when navigation alone does not.
+	return ctx->IO.WantCaptureKeyboard || ImGui::IsAnyItemActive() || ctx->OpenPopupStack.Size > 0;
 }
 
 D3D12_RECT EngineGUI::GetViewportRect() const

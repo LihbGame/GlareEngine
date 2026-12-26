@@ -100,9 +100,9 @@ cbuffer MainPass : register(b0)
     float4      gCSMCascadeSplits;
     int4        gCSMShadowMapIndex;
     int         gCSMCascadeCount;
-    int         _CSMPad0;
-    int         _CSMPad1;
-    int         _CSMPad2;
+    float       gCSMBlendFraction;
+    int         gCSMDebugMode;
+    int         gTerrainCSMEnabled;
     
     float3      gEyePosW;
     float       gZMagic;

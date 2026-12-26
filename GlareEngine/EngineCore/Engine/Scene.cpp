@@ -72,19 +72,8 @@ void Scene::Update(float DeltaTime)
 		}
 	}
 
-	//Update shadow scene bounds to follow camera (snap to texel grid to prevent shadow swimming)
-	{
-		XMFLOAT3 camPos = mSceneView.m_pCamera->GetPosition3f();
-		float shadowRadius = 700.0f;
-		m_pShadowMap->SetSceneBoundRadius(shadowRadius);
-		float worldUnitsPerTexel = (2.0f * shadowRadius) / (float)m_pShadowMap->Width();
-		float snappedX = floorf(camPos.x / worldUnitsPerTexel) * worldUnitsPerTexel;
-		float snappedZ = floorf(camPos.z / worldUnitsPerTexel) * worldUnitsPerTexel;
-		//m_pShadowMap->SetSceneBoundCenter(XMFLOAT3(snappedX, 0.0f, snappedZ));
-	}
-
-	//Update shadow map
-	m_pShadowMap->Update(DeltaTime, mSceneView.m_pCamera);
+	// The sun shadow map is shared by all scenes. Select its profile every frame.
+	m_pShadowMap->Update(DeltaTime, mSceneView.m_pCamera, UseTerrainShadowProfile);
 
 	//Update Main Constant Buffer
 	UpdateMainConstantBuffer(DeltaTime);
@@ -329,6 +318,8 @@ void Scene::DrawUI()
 	callbacks.DrawRenderingSystems = [this]()
 	{
 		Lighting::DrawUI();
+		if (UseTerrainShadowProfile)
+			m_pShadowMap->DrawUI();
 		mPRTManager.DrawUI();
 		ScreenProcessing::DrawUI();
 	};
@@ -394,6 +385,9 @@ void Scene::UpdateMainConstantBuffer(float DeltaTime)
 		shadowMapIndices[2],
 		shadowMapIndices[3]);
 	mSceneView.mMainConstants.CSMCascadeCount = static_cast<int>(m_pShadowMap->GetCascadeCount());
+	mSceneView.mMainConstants.CSMBlendFraction = m_pShadowMap->GetCascadeBlendFraction();
+	mSceneView.mMainConstants.TerrainCSMEnabled = m_pShadowMap->IsTerrainCSMActive();
+	mSceneView.mMainConstants.CSMDebugMode = UseTerrainShadowProfile ? m_pShadowMap->GetDebugMode() : 0;
 
 	mSceneView.mMainConstants.EyePosW = mSceneView.m_pCamera->GetPosition3f();
 	mSceneView.mMainConstants.PrevEyePosW = mSceneView.m_pCamera->GetPreviousPosition3f();

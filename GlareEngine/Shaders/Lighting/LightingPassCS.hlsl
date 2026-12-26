@@ -20,7 +20,9 @@ void main( uint3 DTid : SV_DispatchThreadID )
         float3 emissive = GBUFFER_Emissive[pixelPos].xyz;
         float3 metallicSpecRoughness = GBUFFER_MSR[pixelPos].xyz;
         float4 baseColorAndAO = GBUFFER_BaseColor[pixelPos];
-        float3 worldPos = Reconstruct_Position(pixelPos * gInvRenderTargetSize, DepthTexture[pixelPos], gInvViewProj);
+        // Match the jittered depth sample at the pixel center in the terrain profile.
+        float2 samplePos = float2(pixelPos) + (gTerrainCSMEnabled != 0 ? 0.5f : 0.0f);
+        float3 worldPos = Reconstruct_Position(samplePos * gInvRenderTargetSize, DepthTexture[pixelPos], gInvViewProj);
         //metallicSpecRoughness.z = 0.1f;
         //metallicSpecRoughness.x = 0.9f;
 
@@ -41,6 +43,11 @@ void main( uint3 DTid : SV_DispatchThreadID )
 
         //Lighting and Shadow
         Surface.ShadowFactor = CalcCascadedShadowFactor(worldPos);
+        if (gCSMDebugMode != 0)
+        {
+            OutColor[pixelPos] = CSMDebugColor(worldPos, Surface.ShadowFactor);
+            return;
+        }
         color += ComputeLighting(gLights, Surface);
    
         //SSAO

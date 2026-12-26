@@ -100,6 +100,7 @@ public:
 
 	bool IsWireFrame = false;
 	bool IsMSAA = false;
+	bool UseTerrainShadowProfile = false;
 private:
 	void UpdateMainConstantBuffer(float DeltaTime);
 	void ForwardRendering();

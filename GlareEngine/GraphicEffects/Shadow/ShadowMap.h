@@ -41,7 +41,7 @@ public:
 
 	void Draw(GraphicsContext& Context, vector<RenderObject*> RenderObjects);
 
-	virtual void DrawUI() {}
+	void DrawUI() override;
 
 	virtual void InitMaterial();
 
@@ -57,7 +57,7 @@ public:
 	const std::array<int, CSM_CASCADE_COUNT>& GetShadowMapIndices() const { return mShadowMapIndices; }
 
 	virtual void Update(float DeltaTime);
-	void Update(float DeltaTime, const Camera* camera);
+	void Update(float DeltaTime, const Camera* camera, bool terrainProfile = false);
 
 	XMFLOAT3 GetShadowedLightDir()const { return mBaseLightDirection; }
 
@@ -79,6 +79,10 @@ public:
 	XMFLOAT4X4 GetShadowTransform()const { return mCascadeShadowTransforms[mActiveCascadeIndex]; }
 	XMFLOAT4X4 GetShadowTransform(UINT cascadeIndex) const { return mCascadeShadowTransforms[ClampCSMCascadeIndex(cascadeIndex)]; }
 	XMFLOAT4 GetCascadeSplits() const { return mCascadeSplits; }
+	bool IsTerrainCSMActive() const { return mTerrainCSMActive; }
+	const XMFLOAT4X4& GetTerrainCullingViewProj() const { return mTerrainCullingViewProjs[mActiveCascadeIndex]; }
+	float GetCascadeBlendFraction() const { return mTerrainCSMActive ? 0.1f : 0.0f; }
+	int GetDebugMode() const { return mDebugMode; }
 private:
 	D3D12_CPU_DESCRIPTOR_HANDLE GetDSV(UINT cascadeIndex)const { return mCascadeShadowBuffers[ClampCSMCascadeIndex(cascadeIndex)].GetDSV(); }
 
@@ -118,10 +122,14 @@ private:
 	std::array<XMFLOAT4X4, CSM_CASCADE_COUNT> mCascadeViews = {};
 	std::array<XMFLOAT4X4, CSM_CASCADE_COUNT> mCascadeProjs = {};
 	std::array<XMFLOAT4X4, CSM_CASCADE_COUNT> mCascadeViewProjs = {};
+	std::array<XMFLOAT4X4, CSM_CASCADE_COUNT> mTerrainCullingViewProjs = {};
 	std::array<XMFLOAT4X4, CSM_CASCADE_COUNT> mCascadeShadowTransforms = {};
 	std::array<ShadowConstantBuffer, CSM_CASCADE_COUNT> mCascadeConstantBuffers = {};
 	XMFLOAT4 mCascadeSplits = { 0.0f, 0.0f, 0.0f, 0.0f };
 	UINT mActiveCascadeIndex = 0;
+	bool mEnableTerrainCSM = true;
+	bool mTerrainCSMActive = false;
+	int mDebugMode = 0;
 	// Light rotation angle
 	float mLightRotationAngle = 0.0f;
 	// Base light direction

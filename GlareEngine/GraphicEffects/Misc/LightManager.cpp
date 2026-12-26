@@ -232,7 +232,7 @@ namespace GlareEngine
 		bool bEnableConeLight = true;
 		bool bEnableDirectionalLight = true;
 		bool bEnableAreaLightTwoSide = true;
-		float gShadowIntensity = 1.0f;
+		float gShadowIntensity = 0.8f;
 
 		uint32_t AreaLightLTC1SRVIndex;
 		uint32_t AreaLightLTC2SRVIndex;

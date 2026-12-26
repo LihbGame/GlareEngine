@@ -14,6 +14,7 @@
 #include "Graphics/GraphicsCommon.h"
 #include "Graphics/SamplerManager.h"
 #include "Graphics/Render.h"
+#include "Shadow/ShadowMap.h"
 
 #include "CompiledShaders/TerrainClipmapVS.h"
 #include "CompiledShaders/TerrainClipmapHS.h"
@@ -503,6 +504,13 @@ void ProceduralTerrain::BuildPipelineState(ID3D12GraphicsCommandList*)
     mTerrainCastShadowPSO.SetRasterizerState(terrainShadowRaster);
     mTerrainCastShadowPSO.SetRenderTargetFormats(0, nullptr, DXGI_FORMAT_D32_FLOAT);
     mTerrainCastShadowPSO.Finalize();
+
+    // The tighter cascades need less constant offset to keep small ridges in contact.
+    mTerrainCastShadowLowBiasPSO = mTerrainCastShadowPSO;
+    terrainShadowRaster.DepthBias = 1024;
+    terrainShadowRaster.SlopeScaledDepthBias = 1.5f;
+    mTerrainCastShadowLowBiasPSO.SetRasterizerState(terrainShadowRaster);
+    mTerrainCastShadowLowBiasPSO.Finalize();
 
     // Deferred rendering PSO - outputs to GBuffer (6 render targets)
     if (Render::gRasterRenderPipelineType == RasterRenderPipelineType::TBDR ||
@@ -1695,7 +1703,11 @@ void ProceduralTerrain::DrawShadow(GraphicsContext& Context, GraphicsPSO* Specif
 {
     // Ignore SpecificShadowPSO because terrain uses its own tessellation PSO.
     Context.SetRootSignature(mTerrainRootSig);
-    Context.SetPipelineState(mTerrainCastShadowPSO);
+    const auto* scene = EngineGlobal::gCurrentScene;
+    const ShadowMap* sun = scene && scene->m_pSunShadowCamera ? scene->m_pSunShadowCamera->GetShadowMap() : nullptr;
+    const bool terrainCSM = sun && sun->IsTerrainCSMActive();
+    const bool lowBias = terrainCSM && sun->GetActiveCascadeIndex() < 2;
+    Context.SetPipelineState(lowBias ? mTerrainCastShadowLowBiasPSO : mTerrainCastShadowPSO);
 
     // Render target, depth target, and viewport are set by caller (ShadowMap::Draw or Scene)
 
@@ -1728,7 +1740,8 @@ void ProceduralTerrain::DrawShadow(GraphicsContext& Context, GraphicsPSO* Specif
 
     // Replace camera frustum planes with light frustum planes for correct shadow culling
     XMFLOAT4 lightFrustumPlanes[6];
-    ExtractFrustumPlanes(lightFrustumPlanes, shadowVP);
+    const XMMATRIX cullVP = terrainCSM ? XMLoadFloat4x4(&sun->GetTerrainCullingViewProj()) : shadowVP;
+    ExtractFrustumPlanes(lightFrustumPlanes, cullVP);
     memcpy(mShadowConstants.gWorldFrustumPlanes, lightFrustumPlanes, sizeof(lightFrustumPlanes));
 
     vector<ClipmapTile*> shadowVisibleTiles;

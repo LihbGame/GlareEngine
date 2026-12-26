@@ -106,9 +106,9 @@ __declspec(align(16))struct MainConstants
 	XMFLOAT4	CSMCascadeSplits		= { 0.0f, 0.0f, 0.0f, 0.0f };
 	XMINT4		CSMShadowMapIndices		= { 0, 0, 0, 0 };
 	int			CSMCascadeCount			= 1;
-	int			_CSMPad0				= 0;
-	int			_CSMPad1				= 0;
-	int			_CSMPad2				= 0;
+	float		CSMBlendFraction		= 0.0f;
+	int			CSMDebugMode			= 0;
+	int			TerrainCSMEnabled		= 0;
 
 	XMFLOAT3	EyePosW					= { 0.0f, 0.0f, 0.0f };
 	float		ZMagic					= 0.0f;     // (zFar - zNear) / zNear
@@ -162,7 +162,7 @@ __declspec(align(16))struct MainConstants
 	XMFLOAT2    gCurJitterOffset;
 	XMFLOAT2    gPreJitterOffset;
 
-	float       gShadowIntensity = 1.0f;
+	float       gShadowIntensity = 0.8f;
 	XMFLOAT3    PrevEyePosW = { 0.0f, 0.0f, 0.0f };
 };
 
