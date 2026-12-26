@@ -172,7 +172,16 @@ namespace GlareEngine
 
 		void InitializeApplication(GameApp& Game, bool vulkanPresent, bool& started)
 		{
-			// Sync initial client size with the created window
+			// WM_NCCALCSIZE extends our custom client area into the standard resize frame.
+			// Match the swap chain to the same client rectangle that ImGui uses.
+			RECT client{};
+			if (!GetClientRect(g_hWnd, &client))
+				throw std::runtime_error("Failed to query the initial window client area");
+			if (client.right > 0 && client.bottom > 0)
+			{
+				Display::g_DisplayWidth = static_cast<uint32_t>(client.right);
+				Display::g_DisplayHeight = static_cast<uint32_t>(client.bottom);
+			}
 			Game.mClientWidth = Display::g_DisplayWidth;
 			Game.mClientHeight = Display::g_DisplayHeight;
 
