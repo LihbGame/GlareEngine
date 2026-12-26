@@ -21,7 +21,7 @@ cbuffer TAAConstantBuffer : register(b1)
 	// Temporal jitter at the pixel.
     float2 TemporalJitterPixels;
     float2 ViewportJitter;
-	//ue5 set 0.04 as default ,Low values cause blurriness and ghosting, high values fail to hide jittering
+	// Minimum contribution of the current frame for animated surfaces.
     float CurrentFrameWeight;
     float pad1;
 	//CatmullRom Weight
@@ -923,6 +923,7 @@ void ApplyTemporalBlend(uint2 ST, float4 CurrentColor, float2 DepthOffset,float3
 
     // Update the confidence term based on speed and disocclusion
     TemporalWeight *= SpeedFactor* step(CompareDepth, TemporalDepth);
+    TemporalWeight = min(TemporalWeight, 1.0 - CurrentFrameWeight);
 
     // Blend previous color with new color based on confidence.  Confidence steadily grows with each iteration
     // until it is broken by movement such as through disocclusion, color changes, or moving beyond the resolution

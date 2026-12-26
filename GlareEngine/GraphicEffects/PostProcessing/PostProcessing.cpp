@@ -471,7 +471,8 @@ void ScreenProcessing::Render(const Camera& camera)
 	if (Render::GetAntiAliasingType() == Render::AntiAliasingType::TAA ||
 		Render::GetAntiAliasingType() == Render::AntiAliasingType::TFAA)
 	{
-		TemporalAA::ApplyTemporalAA(Context, *CurrentPostprocessRT);
+		// Animated whitecaps and sun glints are absent from camera-only motion vectors.
+		TemporalAA::ApplyTemporalAA(Context, *CurrentPostprocessRT, EngineGlobal::gCurrentScene->GetOcean() ? 0.48f : 0.0f);
 	}
 
 	if (!EngineGlobal::gCurrentScene->IsWireFrame)

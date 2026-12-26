@@ -20,7 +20,7 @@ namespace TemporalAA
 	// You can use these values to jitter your viewport or projection matrix.
 	XMFLOAT2 GetJitterOffset();
 
-	void ApplyTemporalAA(ComputeContext& Context, ColorBuffer& scenecolor);
+	void ApplyTemporalAA(ComputeContext& Context, ColorBuffer& scenecolor, float minCurrentWeight = 0.0f);
 
 	void ClearHistory(CommandContext& Context);
 

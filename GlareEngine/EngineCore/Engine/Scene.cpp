@@ -9,6 +9,7 @@
 #include "Engine/EngineProfiling.h"
 #include "Misc/LightManager.h"
 #include "Terrain/ProceduralTerrain.h"
+#include "Ocean/Ocean.h"
 #include "PostProcessing/PostProcessing.h"
 #include "PostProcessing/SSAO.h"
 #include "PostProcessing/TemporalAA.h"
@@ -26,6 +27,13 @@ Scene::Scene(string name, ID3D12GraphicsCommandList* pCommandList)
 	mSceneView.m_pScene = this;
 
 	m_pFSR = FSR::GetInstance();
+}
+
+Scene::~Scene() = default;
+
+void Scene::EnableOcean()
+{
+	mOcean = make_unique<Ocean>();
 }
 
 void Scene::Update(float DeltaTime)
@@ -77,6 +85,11 @@ void Scene::Update(float DeltaTime)
 
 	//Update Main Constant Buffer
 	UpdateMainConstantBuffer(DeltaTime);
+	if (mOcean)
+	{
+		ScreenProcessing::Update(DeltaTime, mSceneView.mMainConstants, *GetCamera());
+		return;
+	}
 
 	//update Render Pipeline Type
 	if (LoadingFinish)
@@ -188,7 +201,11 @@ void Scene::SetRootSignature(RootSignature* rootSignature)
 
 void Scene::Finalize()
 {
-	LoadingFinish = true;
+	if (mOcean)
+	{
+		LoadingFinish = true;
+		return;
+	}
 
 	mPRTManager.Initialize(mSceneAABB, PROBE_CELL_SIZE);
 
@@ -196,6 +213,7 @@ void Scene::Finalize()
 	{
 		mDXRRenderer.Initialize();
 	}
+	LoadingFinish = true;
 }
 
 
@@ -239,6 +257,16 @@ void Scene::RenderScene(RasterRenderPipelineType Type)
 		//mPRTManager.GenerateSHProbes(*this);
 		//Update(Display::GetFrameTime());
 
+	}
+
+	if (mOcean)
+	{
+		GraphicsContext& context = GraphicsContext::Begin(L"Ocean");
+		mOcean->Render(context, mSceneView.mMainConstants, m_pGUI->IsShowSky(), IsWireFrame);
+		ScreenProcessing::LinearizeZ(context.GetComputeContext(), *GetCamera(), TemporalAA::GetFrameIndexMod2());
+		context.Finish();
+		ScreenProcessing::Render(*GetCamera());
+		return;
 	}
 
 	// RayTracing mode: skip rasterization entirely
@@ -303,6 +331,11 @@ void Scene::DrawUI()
 	EngineUIDrawCallbacks callbacks;
 	callbacks.DrawSceneObjects = [this]()
 	{
+		if (mOcean)
+		{
+			mOcean->DrawUI();
+			return;
+		}
 		if (m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Rasterization ||
 			m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Hybrid)
 		{
@@ -317,6 +350,11 @@ void Scene::DrawUI()
 	};
 	callbacks.DrawRenderingSystems = [this]()
 	{
+		if (mOcean)
+		{
+			ScreenProcessing::DrawUI();
+			return;
+		}
 		Lighting::DrawUI();
 		if (UseTerrainShadowProfile)
 			m_pShadowMap->DrawUI();

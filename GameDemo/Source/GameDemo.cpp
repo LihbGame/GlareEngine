@@ -1,4 +1,5 @@
-﻿#include "Engine/EngineUtility.h"
+﻿#include <string_view>
+#include "Engine/EngineUtility.h"
 #include "Engine/GameCore.h"
 #include "Graphics/GraphicsCore.h"
 #include "Graphics/CommandContext.h"
@@ -18,6 +19,7 @@
 #include "Sky/Sky.h"
 #include "Shadow/ShadowMap.h"
 #include "Terrain/Terrain.h"
+#include "Ocean/Ocean.h"
 #include "Terrain/ProceduralTerrain.h"
 #include "Graphics/Render.h"
 #include "Model/Model.h"
@@ -25,6 +27,7 @@
 #include "InstanceModel/glTFInstanceModel.h"
 #include "Misc/LightManager.h"
 #include "PostProcessing/PostProcessing.h"
+#include "PostProcessing/TemporalAA.h"
 #include "Engine/Tools/RuntimePSOManager.h"
 #include "GI/PRTManager.h"
 
@@ -94,6 +97,7 @@ private:
 	vector<unique_ptr<glTFInstanceModel>> mGLTFModels;
 	//Main Camera
 	unique_ptr<Camera> mCamera;
+	unique_ptr<Camera> mOceanCamera;
 	//Sky
 	unique_ptr<CSky> mSky;
 	//Procedural Terrain
@@ -132,6 +136,10 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 	mCamera = make_unique<Camera>(REVERSE_Z);
 	mCamera->LookAt(XMFLOAT3(300, 200, -30), XMFLOAT3(0, 200, 0), XMFLOAT3(0, 1, 0));
 	mCamera->SetLens(0.25f * MathHelper::Pi, AspectRatio(), 1.0f, FAR_Z);
+	mOceanCamera = make_unique<Camera>(REVERSE_Z);
+	mOceanCamera->LookAt(XMFLOAT3(0, 7, 0), XMFLOAT3(0, 0, 50), XMFLOAT3(0, 1, 0));
+	mOceanCamera->SetLens(0.25f * MathHelper::Pi, AspectRatio(), 0.1f, FAR_Z);
+	mOceanCamera->UpdateViewMatrix();
 	//Sky Initialize
 	mSky = make_unique<CSky>(CommandList, 5.0f, 20, 20);
 	//Shadow map Initialize
@@ -162,7 +170,13 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 		gScenes.push_back(mSceneManager->CreateScene("Blue Tree"));
 		gScenes.push_back(mSceneManager->CreateScene("Terrain"));
 	
+		Scene* ocean = mSceneManager->CreateScene("Ocean");
+		ocean->EnableOcean();
+		gScenes.push_back(ocean);
 		mEngineUI->SetScenes(gScenes);
+		for (int i = 1; i < __argc; ++i)
+			if (__wargv && std::wstring_view(__wargv[i]) == L"-ocean")
+				mEngineUI->SetSceneIndex(static_cast<int>(gScenes.size() - 1));
 
 		//Initialize all material PSO
 		Render::InitializePSO();
@@ -177,7 +191,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			//Set UI
 			scene->SetSceneUI(mEngineUI.get());
 			//set camera
-			scene->SetCamera(mCamera.get());
+			scene->SetCamera(scene->GetOcean() ? mOceanCamera.get() : mCamera.get());
 
 			if (scene->GetName() == "Sponza")
 			{
@@ -207,7 +221,8 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			//set Shadow map 
 			scene->SetShadowMap(mShadowMap.get());
 			//add hdr Sky
-			scene->AddObjectToScene(mSky.get());
+			if (!scene->GetOcean())
+				scene->AddObjectToScene(mSky.get());
 		}
 
 		InitializeContext.Flush(true);
@@ -215,7 +230,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 		TextureManager::GetInstance(CommandList)->ReleaseUploadTextures();
 
 		//Load and Initialize Models in work threads
-		EngineThread::Get().AddTask([&]() {
+		EngineThread::Get().AddTask([this, ocean]() {
 			GraphicsContext& InitializeContext = GraphicsContext::Begin(L"Load and Initialize Models");
 			ID3D12GraphicsCommandList* CommandList = InitializeContext.GetCommandList();
 
@@ -289,6 +304,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 
 			//Enable sky after all scenes are fully loaded
 			mEngineUI->SetShowSky(true);
+			ocean->Finalize();
 #if USE_RUNTIME_PSO
 			// Start watching only after all scene pipelines have been registered.
 			RuntimePSOManager::Get().StartRuntimePSOThread();
@@ -319,7 +335,12 @@ void App::Startup(void)
 	});
 	mEngineUI->RegisterConsoleCommand("resetcam", "Reset camera position and orientation", [this](const std::string&)
 	{
-		if (mCamera)
+		if (EngineGlobal::gCurrentScene && EngineGlobal::gCurrentScene->GetOcean())
+		{
+			mOceanCamera->LookAt(XMFLOAT3(0, 7, 0), XMFLOAT3(0, 0, 50), XMFLOAT3(0, 1, 0));
+			EngineLog::AddLogUtf8(EngineLogLevel::Info, "Camera reset to ocean view.");
+		}
+		else if (mCamera)
 		{
 			mCamera->LookAt(XMFLOAT3(300, 200, -30), XMFLOAT3(0, 200, 0), XMFLOAT3(0, 1, 0));
 			EngineLog::AddLogUtf8(EngineLogLevel::Info, "Camera reset to default view.");
@@ -347,8 +368,8 @@ void App::Cleanup(void)
 void App::Update(float DeltaTime)
 {
 	UpdateWindow(DeltaTime);
-	UpdateCamera(DeltaTime);
 	UpdateSceneState(DeltaTime);
+	UpdateCamera(DeltaTime);
 	//update scene
 	EngineGlobal::gCurrentScene->Update(DeltaTime);
 }
@@ -362,6 +383,12 @@ void App::UpdateSceneState(float DeltaTime)
 		if ((EngineGlobal::gCurrentScene->GetName() == "Terrain") != (selectedScene->GetName() == "Terrain"))
 			std::swap(Lighting::bEnableTiledBaseLight, mInactiveTiledLighting);
 
+		if (EngineGlobal::gCurrentScene->GetOcean() || selectedScene->GetOcean())
+		{
+			GraphicsContext& context = GraphicsContext::Begin(L"Ocean camera cut");
+			TemporalAA::ClearHistory(context);
+			context.Finish();
+		}
 		EngineGlobal::gCurrentScene = selectedScene;
 		EngineGlobal::gCurrentScene->ResizeViewport(Display::g_RenderWidth, Display::g_RenderHeight);
 	}
@@ -369,8 +396,15 @@ void App::UpdateSceneState(float DeltaTime)
 	assert(EngineGlobal::gCurrentScene);
 	EngineGlobal::gCurrentScene->VisibleUpdateForType();
 
+	if (EngineGlobal::gCurrentScene->GetOcean())
+	{
+		EngineGlobal::gCurrentScene->IsWireFrame = mEngineUI->IsWireframe();
+		return;
+	}
+
 	bool IsStateChange = false;
-	if (mEngineUI->IsWireframe() != EngineGlobal::gCurrentScene->IsWireFrame)
+	if (mEngineUI->IsWireframe() != EngineGlobal::gCurrentScene->IsWireFrame ||
+		mEngineUI->IsWireframe() != gCommonProperty.IsWireframe)
 	{
 		EngineGlobal::gCurrentScene->IsWireFrame = mEngineUI->IsWireframe();
 		gCommonProperty.IsWireframe = EngineGlobal::gCurrentScene->IsWireFrame;
@@ -410,46 +444,56 @@ void App::UpdateWindow(float DeltaTime)
 
 void App::UpdateCamera(float DeltaTime)
 {
+	Camera* camera = EngineGlobal::gCurrentScene->GetCamera();
 	mCameraSpeed = mEngineUI->GetCameraModeSpeed();
+	if (camera == mOceanCamera.get())
+		mCameraSpeed *= 10.0f * DeltaTime;
 
 	const bool uiCapturesKeyboard = !mIsHideUI && mEngineUI && mEngineUI->WantCaptureKeyboard();
 	if (!uiCapturesKeyboard)
 	{
 		if (EngineInput::IsPressed(GInput::kKey_W))
 		{
-			mCamera->Walk(mCameraSpeed);
+			camera->Walk(mCameraSpeed);
 		}
 
 		if (EngineInput::IsPressed(GInput::kKey_S))
 		{
-			mCamera->Walk(-mCameraSpeed);
+			camera->Walk(-mCameraSpeed);
 		}
 
 		if (EngineInput::IsPressed(GInput::kKey_A))
 		{
-			mCamera->Strafe(-mCameraSpeed);
+			camera->Strafe(-mCameraSpeed);
 		}
 
 		if (EngineInput::IsPressed(GInput::kKey_D))
 		{
-			mCamera->Strafe(mCameraSpeed);
+			camera->Strafe(mCameraSpeed);
 		}
 
 		if (EngineInput::IsPressed(GInput::kKey_Lcontrol))
 		{
-			mCamera->Down(mCameraSpeed);
+			camera->Down(mCameraSpeed);
 		}
 
 		if (EngineInput::IsPressed(GInput::kKey_Space))
 		{
-			mCamera->Up(mCameraSpeed);
+			camera->Up(mCameraSpeed);
 		}
 	}
 
-	mEngineUI->SetCameraPosition(mCamera->GetPosition3f());
+	if (const Ocean* ocean = EngineGlobal::gCurrentScene->GetOcean())
+	{
+		const XMFLOAT3 eye = camera->GetPosition3f();
+		const float minimum = ocean->MinimumEyeHeight();
+		if (eye.y < minimum)
+			camera->SetPosition(eye.x, minimum, eye.z);
+	}
+	mEngineUI->SetCameraPosition(camera->GetPosition3f());
 
 	//update camera matrix
-	mCamera->UpdateViewMatrix();
+	camera->UpdateViewMatrix();
 
 }
 
@@ -490,6 +534,8 @@ void App::OnResize(uint32_t width, uint32_t height)
 
 	//窗口调整大小，因此更新宽高比并重新计算投影矩阵;
 	mCamera->SetLens(0.25f * MathHelper::Pi, AspectRatio(), 1.0f, FAR_Z);
+
+	mOceanCamera->SetLens(0.25f * MathHelper::Pi, AspectRatio(), 0.1f, FAR_Z);
 
 	//Client Rect
 	mClientRect = { static_cast<LONG>(mClientWidth * CLIENT_FROMLEFT),
@@ -548,8 +594,9 @@ void App::OnMouseMove(WPARAM btnState, int x, int y)
 		{
 			float dx = XMConvertToRadians(0.25f * static_cast<float>(x - mLastMousePos.x));
 			float dy = XMConvertToRadians(0.25f * static_cast<float>(y - mLastMousePos.y));
-			mCamera->Pitch(dy);
-			mCamera->RotateY(dx);
+			Camera* camera = EngineGlobal::gCurrentScene->GetCamera();
+			camera->Pitch(dy);
+			camera->RotateY(dx);
 		}
 	}
 	mLastMousePos.x = x;

@@ -1,0 +1,242 @@
+#include "Ocean.h"
+#include "Ocean/OceanConfig.hlsli"
+#include "Graphics/BufferManager.h"
+#include "Graphics/SamplerManager.h"
+#include "EngineGUI.h"
+#include "CompiledShaders/OceanRowsCS.h"
+#include "CompiledShaders/OceanColumnsCS.h"
+#include "CompiledShaders/OceanSurfaceCS.h"
+#include "CompiledShaders/OceanSkyVS.h"
+#include "CompiledShaders/OceanSkyPS.h"
+#include "CompiledShaders/OceanVS.h"
+#include "CompiledShaders/OceanPS.h"
+
+using namespace GlareEngine;
+using namespace DirectX;
+
+namespace
+{
+	constexpr uint32_t Sectors = 1024;
+	constexpr uint32_t Rings = 768;
+	constexpr uint32_t Resolution = OceanResolution;
+
+	// Keep this layout in sync with OceanCommon.hlsli.
+	struct alignas(16) OceanConstants
+	{
+		XMFLOAT4X4 viewProj, invViewProj;
+		XMFLOAT4 eye, wind, waves, simulation;
+		XMFLOAT4 lengths{ 653, 97, 13, 0 };
+		XMFLOAT4 sun, optics;
+		XMFLOAT4 grid{ Sectors, Rings, 18000, 0 };
+	};
+	static_assert(sizeof(OceanConstants) == 256);
+}
+
+void Ocean::Initialize()
+{
+	auto initCompute = [](RootSignature& rs, const wchar_t* name, UINT inputs, UINT outputs)
+	{
+		rs.Reset(3);
+		rs[0].InitAsConstantBuffer(0);
+		rs[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, inputs);
+		rs[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, outputs);
+		rs.Finalize(name);
+	};
+	initCompute(mFftRS, L"Ocean FFT", 1, 1);
+	initCompute(mSurfaceRS, L"Ocean Gradients", 2, 4);
+	mRows.SetRootSignature(mFftRS);
+	mRows.SetComputeShader(g_pOceanRowsCS, sizeof(g_pOceanRowsCS));
+	mRows.Finalize();
+	mColumns.SetRootSignature(mFftRS);
+	mColumns.SetComputeShader(g_pOceanColumnsCS, sizeof(g_pOceanColumnsCS));
+	mColumns.Finalize();
+	mSurface.SetRootSignature(mSurfaceRS);
+	mSurface.SetComputeShader(g_pOceanSurfaceCS, sizeof(g_pOceanSurfaceCS));
+	mSurface.Finalize();
+
+	mDrawRS.Reset(2, 1);
+	mDrawRS[0].InitAsConstantBuffer(0);
+	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 6);
+	SamplerDesc oceanSampler = SamplerAnisoWrapDesc;
+	oceanSampler.MaxAnisotropy = 4;
+	mDrawRS.InitStaticSampler(0, oceanSampler);
+	mDrawRS.Finalize(L"Ocean Draw", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+	for (GraphicsPSO* pso : { &mSky, &mWater, &mWire })
+	{
+		pso->SetRootSignature(mDrawRS);
+		pso->SetBlendState(BlendDisable);
+		pso->SetPrimitiveTopologyType(D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
+		pso->SetRenderTargetFormat(DefaultHDRColorFormat, DXGI_FORMAT_D32_FLOAT);
+		auto raster = RasterizerTwoSided;
+		if (pso == &mWire)
+			raster.FillMode = D3D12_FILL_MODE_WIREFRAME;
+		pso->SetRasterizerState(raster);
+		if (pso == &mSky)
+		{
+			pso->SetDepthStencilState(DepthStateDisabled);
+			pso->SetVertexShader(g_pOceanSkyVS, sizeof(g_pOceanSkyVS));
+			pso->SetPixelShader(g_pOceanSkyPS, sizeof(g_pOceanSkyPS));
+		}
+		else
+		{
+			pso->SetDepthStencilState(REVERSE_Z ? DepthStateReadWriteReversed : DepthStateReadWrite);
+			pso->SetVertexShader(g_pOceanVS, sizeof(g_pOceanVS));
+			pso->SetPixelShader(g_pOceanPS, sizeof(g_pOceanPS));
+		}
+		pso->Finalize();
+	}
+
+	// Share vertices across the angular seam. The VS reconstructs each ring from SV_VertexID.
+	std::vector<uint32_t> indices;
+	indices.reserve(Sectors * Rings * 6);
+	for (uint32_t ring = 0; ring < Rings; ++ring)
+		for (uint32_t sector = 0; sector < Sectors; ++sector)
+		{
+			uint32_t a = ring * Sectors + sector;
+			uint32_t b = ring * Sectors + (sector + 1) % Sectors;
+			indices.insert(indices.end(), { a, a + Sectors, b, b, a + Sectors, b + Sectors });
+		}
+	mIndices.Create(L"Ocean radial grid", static_cast<uint32_t>(indices.size()), sizeof(uint32_t), indices.data());
+
+	mScratch.Create(L"Ocean FFT scratch", Resolution, Resolution, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+	for (uint32_t c = 0; c < 3; ++c)
+	{
+		const auto suffix = std::to_wstring(c);
+		mDisplacement[c].Create(L"Ocean Displacement " + suffix, Resolution, Resolution, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+		mHistory[0][c].Create(L"Ocean Surface A " + suffix, Resolution, Resolution, 4, DXGI_FORMAT_R16G16B16A16_FLOAT);
+		mHistory[1][c].Create(L"Ocean Surface B " + suffix, Resolution, Resolution, 4, DXGI_FORMAT_R16G16B16A16_FLOAT);
+	}
+}
+
+void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky, bool wireframe)
+{
+	if (!mIndices.GetElementCount())
+		Initialize();
+
+	const auto& s = mSettings;
+	const float dt = mPaused ? 0.0f : std::clamp(view.DeltaTime, 0.0f, 0.1f);
+	mTime += dt;
+	const float wind = XMConvertToRadians(s.windAngle);
+	const float az = XMConvertToRadians(s.azimuth);
+	const float el = XMConvertToRadians(s.elevation);
+	OceanConstants cb{};
+	cb.viewProj = view.ViewProj;
+	cb.invViewProj = view.InvViewProj;
+	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, s.extinction };
+	cb.lengths.w = s.sharpness;
+	cb.grid.w = s.foamScale;
+	cb.wind = { sinf(wind), cosf(wind), s.windSpeed, s.amplitude };
+	cb.waves = { s.choppiness, s.threshold, s.decay, s.scattering };
+	cb.simulation = { mTime, dt, 0, mReset ? 1.0f : 0.0f };
+	cb.sun = { sinf(az) * cosf(el), sinf(el), cosf(az) * cosf(el), s.intensity };
+	cb.optics = { s.foam, s.ripples, s.haze, sky ? 1.0f : 0.0f };
+
+	auto& compute = context.GetComputeContext();
+	D3D12_CPU_DESCRIPTOR_HANDLE textures[6];
+	context.PIXBeginEvent(L"Ocean FFT and foam");
+	for (uint32_t c = 0; c < 3; ++c)
+	{
+		auto& displacement = mDisplacement[c];
+		auto& history = mHistory[mFrame ^ 1][c];
+		auto& surface = mHistory[mFrame][c];
+		cb.simulation.z = static_cast<float>(c);
+		compute.SetRootSignature(mFftRS);
+		compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+		compute.TransitionResource(mScratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.SetPipelineState(mRows);
+		compute.SetDynamicDescriptor(2, 0, mScratch.GetUAV());
+		compute.Dispatch(Resolution);
+
+		compute.TransitionResource(mScratch, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(displacement, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.SetPipelineState(mColumns);
+		compute.SetDynamicDescriptor(1, 0, mScratch.GetSRV());
+		compute.SetDynamicDescriptor(2, 0, displacement.GetUAV());
+		compute.Dispatch(Resolution);
+
+		compute.TransitionResource(displacement, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		compute.TransitionResource(history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.SetRootSignature(mSurfaceRS);
+		compute.SetPipelineState(mSurface);
+		compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+		D3D12_CPU_DESCRIPTOR_HANDLE inputs[] = { displacement.GetSRV(), history.GetSRV() };
+		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { surface.GetUAV(), surface.GetUAV(1), surface.GetUAV(2), surface.GetUAV(3) };
+		compute.SetDynamicDescriptors(1, 0, 2, inputs);
+		compute.SetDynamicDescriptors(2, 0, 4, outputs);
+		compute.Dispatch2D(Resolution, Resolution, 8, 8);
+		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		textures[c] = displacement.GetSRV();
+		textures[3 + c] = surface.GetSRV();
+	}
+	context.PIXEndEvent();
+	mReset = false;
+	mFrame ^= 1;
+
+	context.PIXBeginEvent(L"Ocean sky and waves");
+	context.TransitionResource(mIndices, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+	context.TransitionResource(g_SceneColorBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	context.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_DEPTH_WRITE, true);
+	context.ClearDepth(g_SceneDepthBuffer, REVERSE_Z ? 0.0f : 1.0f);
+	context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV());
+	context.SetViewportAndScissor(0, 0, g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetHeight());
+	context.SetRootSignature(mDrawRS);
+	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+	context.SetDynamicDescriptors(1, 0, 6, textures);
+	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	if (sky)
+	{
+		context.SetPipelineState(mSky);
+		context.Draw(3);
+	}
+	else
+	{
+		float black[] = { 0, 0, 0, 1 };
+		context.ClearColor(g_SceneColorBuffer, black);
+	}
+	context.SetPipelineState(wireframe ? mWire : mWater);
+	context.SetIndexBuffer(mIndices.IndexBufferView());
+	context.DrawIndexed(mIndices.GetElementCount());
+	context.PIXEndEvent();
+}
+
+float Ocean::MinimumEyeHeight() const
+{
+	// Leave clearance for nonlinear crests at high wind speeds.
+	const float speed = mSettings.windSpeed;
+	return 1.0f + 0.026f * speed * speed * mSettings.amplitude * (1.0f + 0.45f * mSettings.sharpness);
+}
+
+void Ocean::DrawUI()
+{
+	if (!ImGui::CollapsingHeader("Ocean", ImGuiTreeNodeFlags_DefaultOpen))
+		return;
+	ImGui::PushID("Ocean");
+	ImGui::Checkbox("Pause", &mPaused);
+	ImGui::SameLine();
+	if (ImGui::Button("Reset ocean"))
+	{
+		mSettings = {};
+		mTime = 0;
+		mReset = true;
+		mPaused = false;
+	}
+	auto& s = mSettings;
+	mReset |= ImGui::SliderFloat("Wind speed", &s.windSpeed, 2, 20, "%.1f m/s");
+	mReset |= ImGui::SliderFloat("Wind bearing", &s.windAngle, -180, 180, "%.0f deg");
+	mReset |= ImGui::SliderFloat("Wave height", &s.amplitude, 0, 2, "%.2fx");
+	mReset |= ImGui::SliderFloat("Choppiness", &s.choppiness, 0, 2);
+	mReset |= ImGui::SliderFloat("Crest sharpness", &s.sharpness, 0, 0.85f);
+	ImGui::SliderFloat("Foam", &s.foam, 0, 2);
+	ImGui::SliderFloat("Foam detail", &s.foamScale, 0.5f, 2.0f);
+	mReset |= ImGui::SliderFloat("Breaking threshold", &s.threshold, 0, 0.8f);
+	ImGui::SliderFloat("Foam decay", &s.decay, 0.2f, 4, "%.2f /s");
+	ImGui::SliderFloat("Subsurface", &s.scattering, 0, 3);
+	ImGui::SliderFloat("Extinction", &s.extinction, 0.3f, 2.5f);
+	ImGui::SliderFloat("Ripples", &s.ripples, 0, 2);
+	ImGui::SliderFloat("Haze", &s.haze, 0, 3);
+	ImGui::SliderFloat("Sun azimuth", &s.azimuth, -180, 180, "%.0f deg");
+	ImGui::SliderFloat("Sun elevation", &s.elevation, 1, 85, "%.1f deg");
+	ImGui::SliderFloat("Sun intensity", &s.intensity, 0, 3);
+	ImGui::PopID();
+}

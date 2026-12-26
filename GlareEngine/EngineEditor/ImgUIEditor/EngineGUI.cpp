@@ -13,6 +13,7 @@
 #include "Graphics/TextureManager.h"
 #include "Graphics/Render.h"
 #include "Engine/Scene.h"
+#include "Engine/EngineGlobal.h"
 #include "Engine/EngineProfiling.h"
 
 using Microsoft::WRL::ComPtr;
@@ -1236,10 +1237,14 @@ void EngineGUI::DrawSceneControlsTab(const EngineUIDrawCallbacks* callbacks)
 
 	ImGui::Spacing();
 	ImGui::TextDisabled("Render Pipeline");
-	ImGui::Combo("##RenderPipeline", &mRenderPipelineIndex, "Rasterization\0RayTracing\0Hybrid\0");
+	const bool ocean = EngineGlobal::gCurrentScene && EngineGlobal::gCurrentScene->GetOcean();
+	if (ocean)
+		ImGui::TextUnformatted("Ocean (FFT / Forward)");
+	else
+		ImGui::Combo("##RenderPipeline", &mRenderPipelineIndex, "Rasterization\0RayTracing\0Hybrid\0");
 
-	if (mRenderPipelineIndex == RenderPipeline::Rasterization ||
-		mRenderPipelineIndex == RenderPipeline::Hybrid)
+	if (!ocean && (mRenderPipelineIndex == RenderPipeline::Rasterization ||
+		mRenderPipelineIndex == RenderPipeline::Hybrid))
 	{
 		ImGui::TextDisabled("Rasterization Path");
 		ImGui::Combo("##RasterPipeline", &mRasterRenderPipelineIndex, "TBFR\0TBDR\0CBDR\0");
@@ -1256,7 +1261,9 @@ void EngineGUI::DrawSceneControlsTab(const EngineUIDrawCallbacks* callbacks)
 
 	ImGui::Separator();
 
-	if (mRenderPipelineIndex == RenderPipeline::Rasterization ||
+	if (ocean)
+		ImGui::Checkbox("Sky", &show_sky);
+	else if (mRenderPipelineIndex == RenderPipeline::Rasterization ||
 		mRenderPipelineIndex == RenderPipeline::Hybrid)
 	{
 		if (ImGui::CollapsingHeader("Scene Visibility", ImGuiTreeNodeFlags_DefaultOpen))
@@ -1282,7 +1289,8 @@ void EngineGUI::DrawSceneControlsTab(const EngineUIDrawCallbacks* callbacks)
 
 void EngineGUI::DrawRenderingSystemsTab(const EngineUIDrawCallbacks* callbacks)
 {
-	if (mRenderPipelineIndex == RenderPipeline::RayTracing)
+	if (mRenderPipelineIndex == RenderPipeline::RayTracing &&
+		!(EngineGlobal::gCurrentScene && EngineGlobal::gCurrentScene->GetOcean()))
 	{
 		ImGui::TextColored(ImVec4(0.66f, 0.76f, 0.76f, 1.0f), "RayTracing Pipeline Active");
 		ImGui::TextWrapped("Rasterization lighting and post-processing controls are hidden while in pure RayTracing mode.");

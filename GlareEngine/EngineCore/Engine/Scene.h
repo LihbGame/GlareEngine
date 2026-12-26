@@ -1,4 +1,5 @@
 
+#include <atomic>
 #include <typeinfo>
 #include "GI/IBL.h"
 #include "GI/PRTManager.h"
@@ -7,6 +8,7 @@
 
 class ShadowMap;
 class EngineGUI;
+class Ocean;
 
 using Render::RasterRenderPipelineType;
 
@@ -38,7 +40,9 @@ class Scene
 {
 public:
 	Scene(string name, ID3D12GraphicsCommandList* pCommandList);
-	~Scene() {};
+	~Scene();
+	void EnableOcean();
+	const Ocean* GetOcean() const { return mOcean.get(); }
 public:
 	string GetName() { return mName; }
 	void SetName(string name) { mName = name; }
@@ -94,7 +98,7 @@ public:
 public:
 	unique_ptr<ShadowCamera> m_pSunShadowCamera = nullptr;
 
-	bool LoadingFinish = false;
+	std::atomic_bool LoadingFinish{ false };
 
 	EngineGUI* m_pGUI = nullptr;
 
@@ -139,5 +143,6 @@ private:
 	float mDeltaTime = 0;
 
 	DXRRenderer mDXRRenderer;
+	unique_ptr<Ocean> mOcean;
 };
 

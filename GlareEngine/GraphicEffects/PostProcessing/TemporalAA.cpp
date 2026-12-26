@@ -19,9 +19,6 @@ namespace TemporalAA
 	NumVar TAASharpness(0.5f, 0.0f, 1.0f);
 	NumVar TFAASharpness(1.0f, 0.0f, 2.0f);
 
-	//ue5 set 0.04 as default ,Low values cause blurriness and ghosting, high values fail to hide jittering
-	float mCurrentFrameWeight = 0.04f;
-
 	bool TriggerReset = false;
 
 	RenderMaterial* TemporalAAMaterial = nullptr;
@@ -127,7 +124,7 @@ void SetupSampleWeightParameters(TemporalAA::TAAConstant& taaConstant)
 
 
 
-void TemporalAA::ApplyTemporalAA(ComputeContext& Context,ColorBuffer& scenecolor)
+void TemporalAA::ApplyTemporalAA(ComputeContext& Context, ColorBuffer& scenecolor, float minCurrentWeight)
 {
 	ScopedTimer TemporalAAScope(L"Temporal AA", Context);
 
@@ -141,7 +138,7 @@ void TemporalAA::ApplyTemporalAA(ComputeContext& Context,ColorBuffer& scenecolor
 
 	TemporalAAConstant.InputViewSize = TemporalAAConstant.OutputViewSize;
 	TemporalAAConstant.TemporalJitterPixels = mJitter;
-	TemporalAAConstant.CurrentFrameWeight = mCurrentFrameWeight;
+	TemporalAAConstant.CurrentFrameWeight = minCurrentWeight;
 	TemporalAAConstant.CurrentToPrev = MotionBlur::GetCurToPrevMatrix();
 	TemporalAAConstant.ViewportJitter= XMFLOAT2(JitterDeltaX, JitterDeltaY);
 
@@ -153,6 +150,12 @@ void TemporalAA::ApplyTemporalAA(ComputeContext& Context,ColorBuffer& scenecolor
 
 	Context.SetDynamicConstantBufferView(3, sizeof(TemporalAA::TAAConstant), &TemporalAAConstant);
 
+	// A camera cut clears both histories as render targets. Restore the ping-pong states here.
+	Context.TransitionResource(g_TemporalColor[Dst], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.TransitionResource(g_TemporalColor[Src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	Context.TransitionResource(g_LinearDepth[Src], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	Context.TransitionResource(g_LinearDepth[Dst], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	Context.TransitionResource(g_VelocityBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	Context.SetDynamicDescriptor(1, 0, g_TemporalColor[Dst].GetUAV());
 
 	Context.SetDynamicDescriptor(2, 0, g_LinearDepth[Src].GetSRV());
