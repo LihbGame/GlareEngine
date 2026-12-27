@@ -23,10 +23,8 @@ add_definitions(-DUNICODE -D_UNICODE -D_HAS_STD_BYTE=0)
 
 add_subdirectory(GlareEngine)
 add_subdirectory(GameDemo)
-add_subdirectory(EngineDemo_Old)
 
 target_link_libraries(GameDemo GlareEngine)
-target_link_libraries(EngineDemo_Old GlareEngine)
 
 enable_testing()
 function(add_rhi_test backend)

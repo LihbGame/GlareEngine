@@ -35,12 +35,6 @@
 /GameDemo/x64/
 /GameDemo/Release/
 /GameDemo/.vs/
-/EngineDemo_Old/Debug/
-/EngineDemo_Old/x64/
-/EngineDemo_Old/Release/
-/EngineDemo_Old/.vs/
-/EngineDemo_Old/CMakeFiles/
-/EngineDemo_Old/cmake_install*
 /CMakeFiles/
 compile_commands.json
 build-clangd/

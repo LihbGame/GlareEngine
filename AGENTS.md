@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-GlareEngine is a Windows x64 DirectX 12 rendering engine written in C++20. Core engine code lives in `GlareEngine/EngineCore/`; rendering features live in `GlareEngine/GraphicEffects/`; HLSL shaders live in `GlareEngine/Shaders/`, usually mirroring the rendering module layout. `GameDemo/` is the main executable, `EngineDemo_Old/` is legacy sample code, and shared runtime assets are under `Resource/`. Native dependencies and SDK files are kept in `packages/` and `GlareEngine/Dependences/`.
+GlareEngine is a Windows x64 DirectX 12 rendering engine written in C++20. Core engine code lives in `GlareEngine/EngineCore/`; rendering features live in `GlareEngine/GraphicEffects/`; HLSL shaders live in `GlareEngine/Shaders/`, usually mirroring the rendering module layout. `GameDemo/` is the main executable, and shared runtime assets are under `Resource/`. Native dependencies and SDK files are kept in `packages/` and `GlareEngine/Dependences/`.
 
 ## Build, Test, and Development Commands
 

@@ -19,7 +19,6 @@ GlareEngine is a DirectX 12 rendering engine written in C++20, targeting Windows
 ### Build Targets
 - **GlareEngine** — static library (core engine)
 - **GameDemo** — executable, links against GlareEngine
-- **EngineDemo_Old** — legacy demo, links against GlareEngine
 
 ### Shader Compilation Convention
 所有的shader都是在cmake里配置的dxc 编译的，把编译的.h文件结果保存到GlareEngine/Shaders/CompiledShaders/，然后再需要的CPP文件中include进来
@@ -54,7 +53,6 @@ GlareEngine/                          # Engine library root
     ├── PBRInstanceModel/             # PBR instanced model shaders
     └── Present/                      # Final presentation/upsampling
 GameDemo/                             # Demo application
-EngineDemo_Old/                       # Legacy demo
 Resource/                             # Shared assets (models, textures, UI)
 packages/                             # NuGet-style native dependencies
 ```
