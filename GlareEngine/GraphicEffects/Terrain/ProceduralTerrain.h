@@ -213,11 +213,20 @@ private:
     // Cached main pass CB data (set by Scene before Draw)
     const void* mMainCBData = nullptr;
     uint32_t mMainCBSize = 0;
+
+    // Lake shoreline wetness state (synced from Scene's Lake each frame)
+    XMFLOAT4 mLakeWaterParams = { 0.0f, 3.0f, 1.0f, 0.0f };
+    XMFLOAT4 mLakeWaveParams  = { 0.0f, 0.15f, 0.0f, 0.0f };
 public:
     void CacheMainCBData(const void* data, uint32_t size)
     {
         mMainCBData = data;
         mMainCBSize = size;
+    }
+    void SetLakeWetnessParams(float waterLevel, float wetBandHeight, float wetStrength, bool enabled, float time, float waveAmp)
+    {
+        mLakeWaterParams = { waterLevel, wetBandHeight, wetStrength, enabled ? 1.0f : 0.0f };
+        mLakeWaveParams = { time, waveAmp, 0.0f, 0.0f };
     }
     void CacheShadowVP(const XMFLOAT4X4& shadowVP) override { mCachedShadowVP = shadowVP; }
 };

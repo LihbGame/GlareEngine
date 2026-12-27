@@ -850,6 +850,8 @@ void ProceduralTerrain::UpdateConstantBuffer()
     mConstants.ParallaxHeightScale = mParallaxHeightScaleUI;
     mConstants.UseTerrainParallax = mUseParallaxUI ? 1 : 0;
     mConstants.DetailDisplacementScale = mDetailDisplacementScaleUI;
+    mConstants.WaterParams = mLakeWaterParams;
+    mConstants.WaterWaveParams = mLakeWaveParams;
     for (int i = 0; i < 5; i++)
     {
         mConstants.DetailAlbedoIndices[i].Index = mLayerSRVIndices[i][0];    // reuse base albedo

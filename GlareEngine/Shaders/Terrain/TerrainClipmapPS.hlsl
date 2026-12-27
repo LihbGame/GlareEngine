@@ -60,13 +60,17 @@ float4 main(ClipmapDomainOut pin) : SV_TARGET
 
     float3 normalT = normalize(2.0 * mat.Normal - 1.0);
     float3 bumpedNormalW = normalize(mul(normalT, TBN));
+    float wetFilm = 0.0;
+    ApplyTerrainShoreWetness(mat.Albedo, bumpedNormalW, mat.Roughness, pin.PosW, N, pin.MatWeights, wetFilm);
 
     // Simple directional light for forward path
     float3 lightDir = normalize(float3(0.5, 0.8, 0.3));
     float shadow = CalcCascadedShadowFactor(pin.PosW);
     if (gCSMDebugMode != 0)
         return float4(CSMDebugColor(pin.PosW, shadow), 1.0f);
-    float3 lit = mat.Albedo * max(dot(bumpedNormalW, lightDir), 0.3);
+    float3 viewDir = normalize(gTerrainEyePosW - pin.PosW);
+    float wetSpec = wetFilm * 0.22 * pow(saturate(dot(reflect(-viewDir, bumpedNormalW), lightDir)), 32.0);
+    float3 lit = mat.Albedo * max(dot(bumpedNormalW, lightDir), 0.3) + wetSpec;
     lit *= lerp(1.0f, shadow, gShadowIntensity);
 
     return float4(lit, 1.0);

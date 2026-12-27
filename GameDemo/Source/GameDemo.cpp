@@ -209,6 +209,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			{
 				scene->UseTerrainShadowProfile = true;
 				scene->EnableVolumetricClouds();
+				scene->EnableLake();
 				SceneLights[0].Strength = { 3.5f, 3.5f, 3.5f };
 				SceneLights[1].Strength = { 1.5f, 1.5f, 1.5f };
 				SceneLights[2].Strength = { 1.5f, 1.5f, 1.5f };

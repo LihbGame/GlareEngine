@@ -112,6 +112,10 @@ cbuffer ProceduralTerrainCB : register(b1)
     int4        gDetailLayerNormal[5];
     int4        gDetailLayerRoughness[5];
     int4        gTerrainLayerHeight[5];
+    // Lake shoreline wetness: (waterLevel, wetBandHeight, wetStrength, enabled)
+    float4      gTerrainWaterParams;
+    // Lake wave lapping: (time, waveAmplitude, 0, 0)
+    float4      gTerrainWaterWaveParams;
 };
 
 // --- Noise generation constant buffer ---
@@ -528,6 +532,83 @@ float SampleTerrainDetailHeightDisplacement(float4 weights, float3 posW)
 
     blendedHeight /= totalWeight;
     return (blendedHeight - 0.5) * gTerrainDetailDisplacementScale * detailFade;
+}
+
+float TerrainShoreValueNoise(float2 p)
+{
+    float2 cell = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = random22(cell).x;
+    float b = random22(cell + float2(1.0, 0.0)).x;
+    float c = random22(cell + float2(0.0, 1.0)).x;
+    float d = random22(cell + float2(1.0, 1.0)).x;
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+// Physically inspired shoreline wetness: darkens porous terrain above the
+// waterline with organic capillary height variation and forms a glossy wet film.
+void ApplyTerrainShoreWetness(
+    inout float3 albedo,
+    inout float3 bumpedNormalW,
+    inout float roughness,
+    float3 posW,
+    float3 surfaceNormalW,
+    float4 matWeights,
+    out float wetFilm)
+{
+    wetFilm = 0.0;
+    if (gTerrainWaterParams.w <= 0.5 || gTerrainWaterParams.z <= 0.001)
+    {
+        return;
+    }
+
+    float waterLevel = gTerrainWaterParams.x;
+    float wetBandBase = max(gTerrainWaterParams.y, 0.15);
+    float wetStrength = saturate(gTerrainWaterParams.z);
+    float heightAboveWater = posW.y - waterLevel;
+
+    // Early out well above the shoreline capillary zone.
+    if (heightAboveWater > wetBandBase * 2.2 + 2.0)
+    {
+        return;
+    }
+
+    float nMacro = TerrainShoreValueNoise(posW.xz * 0.045);
+    float nDetail = TerrainShoreValueNoise(posW.xz * 0.21 + float2(13.7, 5.9));
+    float shoreVar = lerp(0.65, 1.38, 0.65 * nMacro + 0.35 * nDetail);
+    float lap = 0.5 + 0.5 * sin(gTerrainWaterWaveParams.x * 1.45 + nMacro * 6.283185 + dot(posW.xz, float2(0.07, -0.05)));
+    float splash = lap * max(gTerrainWaterWaveParams.y, 0.04) * 1.5;
+    float capillarySlope = lerp(0.55, 1.18, saturate(surfaceNormalW.y));
+    float wetBand = wetBandBase * shoreVar * capillarySlope + splash;
+
+    float wetness = 1.0;
+    if (heightAboveWater > 0.0)
+    {
+        float t = saturate(1.0 - heightAboveWater / max(wetBand, 0.05));
+        wetness = t * t * (3.0 - 2.0 * t);
+    }
+    wetness *= wetStrength;
+    if (wetness <= 0.001)
+    {
+        return;
+    }
+
+    // Porous soil/grass darkens strongly when saturated; dense rock darkens moderately.
+    float w0 = matWeights.r;
+    float w1 = matWeights.g;
+    float w2 = matWeights.b;
+    float w3 = matWeights.a;
+    float w4 = saturate(1.0 - w0 - w1 - w2 - w3);
+    float porosity = w0 * 0.72 + w1 * 0.82 + w2 * 0.86 + w3 * 0.50 + w4 * 0.38;
+
+    float darken = lerp(1.0, lerp(0.54, 0.30, porosity), wetness);
+    albedo = pow(max(albedo, 1e-4), lerp(1.0, 1.0 + 0.28 * porosity, wetness)) * darken;
+
+    // A glossy surface water film hugs the waterline and smooths micro-roughness.
+    wetFilm = smoothstep(0.18, 0.92, wetness);
+    roughness = lerp(roughness, min(roughness, 0.11), wetFilm);
+    bumpedNormalW = normalize(lerp(bumpedNormalW, surfaceNormalW, 0.38 * wetFilm));
 }
 
 #endif // TERRAIN_COMMON_HLSLI

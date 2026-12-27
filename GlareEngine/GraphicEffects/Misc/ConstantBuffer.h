@@ -388,6 +388,10 @@ __declspec(align(256)) struct ProceduralTerrainConstants
     struct { int Index; int _Pad[3]; } DetailNormalIndices[5]    = {};
     struct { int Index; int _Pad[3]; } DetailRoughnessIndices[5] = {};
     struct { int Index = -1; int _Pad[3] = {}; } LayerHeightIndices[5];
+    // Lake shoreline wetness parameters: (waterLevel, wetBandHeight, wetStrength, enabled)
+    XMFLOAT4    WaterParams              = { 0.0f, 3.5f, 1.0f, 0.0f };
+    // Lake wave lapping parameters: (time, waveAmplitude, 0, 0)
+    XMFLOAT4    WaterWaveParams          = { 0.0f, 0.15f, 0.0f, 0.0f };
 };
 
 enum class TerrainLandformPreset

@@ -10,6 +10,7 @@
 #include "Misc/LightManager.h"
 #include "Terrain/ProceduralTerrain.h"
 #include "Ocean/Ocean.h"
+#include "Ocean/Lake.h"
 #include "VolumetricClouds/VolumetricClouds.h"
 #include "PostProcessing/PostProcessing.h"
 #include "PostProcessing/SSAO.h"
@@ -43,6 +44,13 @@ void Scene::EnableVolumetricClouds(bool enabled)
 	mClouds->Enabled = enabled;
 }
 
+void Scene::EnableLake(bool enabled)
+{
+	if (!mLake)
+		mLake = make_unique<Lake>();
+	mLake->Enabled = enabled;
+}
+
 void Scene::RenderClouds(GraphicsContext& context, bool msaa)
 {
 	if (!mClouds->Enabled || !m_pGUI->IsShowSky())
@@ -60,9 +68,25 @@ void Scene::RenderClouds(GraphicsContext& context, bool msaa)
 	}
 
 	// Composite after opaque lighting, before transparent geometry.
-	mClouds->Render(context, view, sun, false, msaa);
+	const bool needEnv = (mLake && mLake->IsEnabled());
+	mClouds->Render(context, view, sun, needEnv, msaa);
 
 	// The following mesh passes use the global descriptor tables.
+	context.SetRootSignature(*m_pRootSignature);
+	context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
+	context.SetDescriptorTable((int)RootSignatureType::eCommonSRVs, gTextureHeap[0]);
+	context.SetDescriptorTable((int)RootSignatureType::eCubeTextures, gTextureHeap[COMMONSRVSIZE + COMMONUAVSIZE]);
+	context.SetDescriptorTable((int)RootSignatureType::ePBRTextures, gTextureHeap[MAXCUBESRVSIZE + COMMONSRVSIZE + COMMONUAVSIZE]);
+}
+
+void Scene::RenderLake(GraphicsContext& context)
+{
+	if (!mLake || !mLake->IsEnabled())
+		return;
+
+	mLake->Render(context, mSceneView.mMainConstants, m_pGUI->IsShowSky(), IsWireFrame, *mClouds);
+
+	// Restore global root signature and descriptor tables for subsequent scene passes.
 	context.SetRootSignature(*m_pRootSignature);
 	context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
 	context.SetDescriptorTable((int)RootSignatureType::eCommonSRVs, gTextureHeap[0]);
@@ -129,6 +153,21 @@ void Scene::Update(float DeltaTime)
 	if (LoadingFinish)
 	{
 		GraphicsContext& Context = GraphicsContext::Begin(L"Scene Update");
+
+		// Sync lake shoreline wetness to terrain before terrain updates its constant buffers.
+		if (mLake)
+		{
+			for (auto& terrainObj : m_pRenderObjectsType[(int)ObjectType::Terrain])
+			{
+				static_cast<ProceduralTerrain*>(terrainObj)->SetLakeWetnessParams(
+					mLake->GetWaterLevel(),
+					mLake->GetWetBandHeight(),
+					mLake->GetWetStrength(),
+					mLake->IsEnabled(),
+					mLake->GetTime(),
+					mLake->GetWaveAmplitude());
+			}
+		}
 
 		//Update Objects (with GraphicsContext for compute dispatch)
 		for (auto& object : m_pRenderObjects)
@@ -375,12 +414,16 @@ void Scene::DrawUI()
 		{
 			mOcean->DrawUI();
 			mClouds->DrawUI();
+			if (mLake)
+				mLake->DrawUI();
 			return;
 		}
 		if (m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Rasterization ||
 			m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Hybrid)
 		{
 			mClouds->DrawUI();
+			if (mLake)
+				mLake->DrawUI();
 			for (auto& RenderObject : m_pRenderObjects)
 			{
 				if (RenderObject->GetVisible())
@@ -731,6 +774,7 @@ void Scene::ForwardRendering()
 	}
 
 	RenderClouds(Context, false);
+	RenderLake(Context);
 
 	//Linear Z
 	{
@@ -1019,6 +1063,8 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 			}
 
 			//After Lighting Pass
+			RenderLake(Context);
+
 			if (m_pGUI->IsShowDebugMesh())
 			{
 				mPRTManager.DebugVisual(Context);
@@ -1253,6 +1299,7 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 			}
 
 			RenderClouds(Context, false);
+	RenderLake(Context);
 
 			//Transparent Pass
 			{

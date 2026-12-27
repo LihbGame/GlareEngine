@@ -15,6 +15,7 @@ public:
 		const DirectX::XMFLOAT4& sun, bool environment = false, bool msaa = false);
 
 	// Available after rendering with environment enabled.
+	bool HasEnvironment() const { return mReflection.GetWidth() != 0; }
 	D3D12_CPU_DESCRIPTOR_HANDLE Reflection() const { return mReflection.GetSRV(); }
 	D3D12_CPU_DESCRIPTOR_HANDLE Shadow() const { return mShadow.GetSRV(); }
 

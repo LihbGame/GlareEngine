@@ -9,6 +9,7 @@
 class ShadowMap;
 class EngineGUI;
 class Ocean;
+class Lake;
 class VolumetricClouds;
 
 using Render::RasterRenderPipelineType;
@@ -43,8 +44,10 @@ public:
 	Scene(string name, ID3D12GraphicsCommandList* pCommandList);
 	~Scene();
 	void EnableOcean();
+	void EnableLake(bool enabled = true);
 	void EnableVolumetricClouds(bool enabled = true);
 	const Ocean* GetOcean() const { return mOcean.get(); }
+	Lake* GetLake() const { return mLake.get(); }
 public:
 	string GetName() { return mName; }
 	void SetName(string name) { mName = name; }
@@ -110,6 +113,7 @@ public:
 private:
 	void UpdateMainConstantBuffer(float DeltaTime);
 	void RenderClouds(GraphicsContext& context, bool msaa);
+	void RenderLake(GraphicsContext& context);
 	void ForwardRendering();
 	void ForwardRendering(RasterRenderPipelineType renderPipeline);
 	void DeferredRendering(RasterRenderPipelineType renderPipeline);
@@ -147,6 +151,7 @@ private:
 
 	DXRRenderer mDXRRenderer;
 	unique_ptr<Ocean> mOcean;
+	unique_ptr<Lake> mLake;
 	unique_ptr<VolumetricClouds> mClouds;
 };
 

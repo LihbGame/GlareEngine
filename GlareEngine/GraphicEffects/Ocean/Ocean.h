@@ -35,7 +35,7 @@ private:
 		float foamScale = 1.0f;
 		float extinction = 1.0f;
 		float threshold = 0.34f;
-		float decay = 0.8f;
+		float decay = 4.0f;
 		float foam = 1.0f;
 		float scattering = 1.0f;
 		float ripples = 1.0f;
