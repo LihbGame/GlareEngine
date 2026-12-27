@@ -21,6 +21,7 @@ enum class ObjectType :int
 	Model,
 	Shadow,
 	Terrain,
+	Grass,
 	ScreenProcessing,
 	Count
 };

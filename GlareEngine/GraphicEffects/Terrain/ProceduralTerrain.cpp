@@ -2149,3 +2149,89 @@ float ProceduralTerrain::GetHeight(float x, float z) const
     // TODO: Implement CPU-side noise evaluation for game logic queries
     return 0.0f;
 }
+
+void ProceduralTerrain::FillGrassClipmapData(TerrainGrassClipmapData& outData, CommandContext* Context)
+{
+    outData = {};
+    outData.HeightmapSize = mInitInfo.HeightmapSize;
+    outData.HeightScale = mConstants.HeightScale;
+    outData.TexScale = mTexScaleUI;
+    outData.DetailScale = mDetailScaleUI;
+    outData.DetailFadeDistance = mDetailFadeDistanceUI;
+    outData.DetailDisplacementScale = mDetailDisplacementScaleUI;
+    outData.SnowDisplacement = mSnowDisplacementUI;
+    outData.GrassAlbedoSRVIndex = mLayerSRVIndices[0][0];
+    for (int i = 0; i < 5; ++i)
+    {
+        outData.LayerHeightSRVIndices[i] = mLayerHeightSRVIndices[i];
+    }
+
+    if (!mClipmap || mCommittedRenderTiles.empty())
+    {
+        return;
+    }
+
+    for (UINT level = 0; level < TerrainGrassClipmapData::kMaxLevels; ++level)
+    {
+        const bool initialized = IsCommittedLevelInitialized(level);
+        const XMINT2 origin = GetCommittedLevelOrigin(level);
+        outData.LevelOrigins[level] = XMINT4(origin.x, origin.y, initialized ? 1 : 0, 0);
+        outData.TileWorldSizes[level] = (float)mInitInfo.TileSize * mClipmap->GetCellSize(level);
+    }
+
+    vector<CD3DX12_RESOURCE_BARRIER> barriers;
+    for (ClipmapTile* tile : mCommittedRenderTiles)
+    {
+        if (!tile || !tile->HeightMap || !tile->HasGeneratedContent)
+        {
+            continue;
+        }
+        if (tile->LODLevel < 0 || tile->LODLevel >= (int)TerrainGrassClipmapData::kMaxLevels)
+        {
+            continue;
+        }
+        const UINT level = (UINT)tile->LODLevel;
+        if (!IsCommittedLevelInitialized(level))
+        {
+            continue;
+        }
+
+        const XMINT2 origin = GetCommittedLevelOrigin(level);
+        const int rx = tile->RenderGridCoord.x - origin.x;
+        const int ry = tile->RenderGridCoord.y - origin.y;
+        if (rx < -2 || rx > 2 || ry < -2 || ry > 2)
+        {
+            continue;
+        }
+
+        if (Context && tile->NeedsSRVTransition)
+        {
+            barriers.push_back(CD3DX12_RESOURCE_BARRIER::Transition(
+                tile->HeightMap.Get(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+            barriers.push_back(CD3DX12_RESOURCE_BARRIER::Transition(
+                tile->NormalMap.Get(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+            barriers.push_back(CD3DX12_RESOURCE_BARRIER::Transition(
+                tile->MaterialWeightMap.Get(),
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+            tile->NeedsSRVTransition = false;
+        }
+
+        const UINT slot = level * TerrainGrassClipmapData::kTilesPerLevel + (UINT)((ry + 2) * 5 + (rx + 2));
+        outData.TileSRVs[slot] = XMINT4(
+            tile->HeightSRVIndex,
+            tile->NormalSRVIndex,
+            tile->WeightSRVIndex,
+            1);
+        outData.HasValidTiles = true;
+    }
+
+    if (Context && !barriers.empty())
+    {
+        Context->GetCommandList()->ResourceBarrier((UINT)barriers.size(), barriers.data());
+    }
+}

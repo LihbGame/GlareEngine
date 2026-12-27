@@ -53,7 +53,8 @@ set_source_files_properties(${DS_SHADER_SOURCES} PROPERTIES VS_SHADER_TYPE Domai
 # Keep the FFT, water shading and volume integration optimized in both configurations.
 file(GLOB OCEAN_SHADERS CONFIGURE_DEPENDS ${shaderPath}/Ocean/*.hlsl)
 file(GLOB CLOUD_SHADERS CONFIGURE_DEPENDS ${shaderPath}/VolumetricClouds/*.hlsl)
-set_source_files_properties(${OCEAN_SHADERS} ${CLOUD_SHADERS} PROPERTIES VS_SHADER_FLAGS "/Zi -Qembed_debug /O3 -HV 2021")
+file(GLOB GRASS_SHADERS CONFIGURE_DEPENDS ${shaderPath}/Grass/*.hlsl)
+set_source_files_properties(${OCEAN_SHADERS} ${CLOUD_SHADERS} ${GRASS_SHADERS} PROPERTIES VS_SHADER_FLAGS "/Zi -Qembed_debug /O3 -HV 2021")
 
 # Manually compile HS/DS shaders with dxc (FXCompile in VS fails for Hull/Domain with SM 6.6)
 set(DXC_PATH "${GLAREENGINE_ROOT_DIR}/packages/dxc_2023_08_14/bin/x64/dxc.exe")

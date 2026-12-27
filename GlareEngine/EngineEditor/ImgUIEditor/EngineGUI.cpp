@@ -1276,6 +1276,8 @@ void EngineGUI::DrawSceneControlsTab(const EngineUIDrawCallbacks* callbacks)
 			ImGui::SameLine(120.0f);
 			ImGui::Checkbox("Terrain", &show_HeightMapTerrain);
 
+			ImGui::Checkbox("Grass", &show_Grass);
+			ImGui::SameLine(120.0f);
 			ImGui::Checkbox("Debug Mesh", &show_DebugMesh);
 		}
 	}

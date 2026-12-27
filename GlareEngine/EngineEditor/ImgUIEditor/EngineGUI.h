@@ -194,7 +194,7 @@ private:
 	bool	show_sky				= false;
 	bool	show_HeightMapTerrain	= true;
 	bool	show_DebugMesh			= true;
-	bool	show_Grass				= false;
+	bool	show_Grass				= true;
 	float	CameraMoveSpeed			= 1.0f;
 
 	bool	FogEnabled				= false;

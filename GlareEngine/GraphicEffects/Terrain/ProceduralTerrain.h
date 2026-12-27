@@ -13,6 +13,26 @@
 #include "TerrainClipmap.h"
 #include "TerrainNoiseGenerator.h"
 
+struct TerrainGrassClipmapData
+{
+    static constexpr UINT kMaxLevels = 3;
+    static constexpr UINT kTilesPerLevel = 25; // 5x5 clipmap ring per level
+
+    XMINT4 TileSRVs[kMaxLevels * kTilesPerLevel] = {}; // x=HeightSRV, y=NormalSRV, z=WeightSRV, w=Valid
+    XMINT4 LevelOrigins[kMaxLevels] = {};              // xy=grid origin, z=initialized, w=unused
+    float  TileWorldSizes[kMaxLevels] = {};
+    UINT   HeightmapSize = 256;
+    float  HeightScale = 500.0f;
+    float  TexScale = 200.0f;
+    float  DetailScale = 20.0f;
+    float  DetailFadeDistance = 500.0f;
+    float  DetailDisplacementScale = 0.0f;
+    float  SnowDisplacement = 0.0f;
+    int    GrassAlbedoSRVIndex = -1;
+    int    LayerHeightSRVIndices[5] = { -1, -1, -1, -1, -1 };
+    bool   HasValidTiles = false;
+};
+
 class ProceduralTerrain :
     public RenderObject
 {
@@ -31,6 +51,7 @@ public:
     void ApplyLandformPreset(TerrainLandformPreset preset);
 
     float GetHeight(float x, float z) const;
+    void FillGrassClipmapData(TerrainGrassClipmapData& outData, CommandContext* Context = nullptr);
 
 private:
     void BuildRootSignature();

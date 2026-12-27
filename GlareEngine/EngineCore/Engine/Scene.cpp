@@ -184,13 +184,14 @@ void Scene::VisibleUpdateForType()
 	TypeVisible[ObjectType::Model]		= m_pGUI->IsShowModel();
 	TypeVisible[ObjectType::Shadow]		= m_pGUI->IsShowShadow();
 	TypeVisible[ObjectType::Terrain]	= m_pGUI->IsShowTerrain();
+	TypeVisible[ObjectType::Grass]		= m_pGUI->IsShowGrass();
 
 	bool ShadowVisible = TypeVisible[ObjectType::Shadow];
 
 	for (auto& object : m_pRenderObjects)
 	{
 		//update Model/Terrain shadow visible
-		if (object->mObjectType == ObjectType::Model || object->mObjectType == ObjectType::Terrain)
+		if (object->mObjectType == ObjectType::Model || object->mObjectType == ObjectType::Terrain || object->mObjectType == ObjectType::Grass)
 		{
 			object->SetShadowRenderFlag(ShadowVisible && object->GetShadowFlag());
 		}
@@ -266,6 +267,11 @@ void Scene::AddObjectToScene(RenderObject* Object)
 	}
 	case ObjectType::Terrain: {
 		m_pRenderObjectsType[(int)ObjectType::Terrain].push_back(Object);
+		m_pRenderObjects.push_back(Object);
+		break;
+	}
+	case ObjectType::Grass: {
+		m_pRenderObjectsType[(int)ObjectType::Grass].push_back(Object);
 		m_pRenderObjects.push_back(Object);
 		break;
 	}
@@ -599,6 +605,15 @@ void Scene::CreateTerrainShadowMap(GraphicsContext& Context, UINT cascadeIndex)
 		}
 	}
 
+	for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Grass])
+	{
+		if (obj->GetVisible() && obj->GetShadowRenderFlag())
+		{
+			obj->CacheShadowVP(m_pShadowMap->GetViewProjNoTranspose(cascadeIndex));
+			obj->DrawShadow(Context);
+		}
+	}
+
 	// Restore scene root signature because terrain shadow rendering owns its own signature.
 	Context.SetRootSignature(*m_pRootSignature);
 	Context.TransitionResource(shadowBuf,
@@ -635,6 +650,9 @@ void Scene::ForwardRendering()
 	for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Terrain])
 		if (obj->GetVisible())
 			static_cast<ProceduralTerrain*>(obj)->CacheShadowVP(m_pShadowMap->GetViewProjNoTranspose());
+	for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Grass])
+		if (obj->GetVisible())
+			obj->CacheShadowVP(m_pShadowMap->GetViewProjNoTranspose());
 
 	Context.PIXBeginEvent(L"Shadow Pass");
 	CreateShadowMap(Context,m_pRenderObjects);
@@ -674,6 +692,16 @@ void Scene::ForwardRendering()
 	}
 	Context.PIXEndEvent();
 
+	Context.PIXBeginEvent(L"Grass");
+	for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Grass])
+	{
+		if (obj->GetVisible())
+		{
+			obj->Draw(Context);
+		}
+	}
+	Context.PIXEndEvent();
+
 	Context.PIXBeginEvent(L"Main Pass");
 	Context.SetRootSignature(*m_pRootSignature);
 	Context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
@@ -681,7 +709,7 @@ void Scene::ForwardRendering()
 	Context.SetDescriptorTable((int)RootSignatureType::ePBRTextures, gTextureHeap[MAXCUBESRVSIZE+ COMMONSRVSIZE+ COMMONUAVSIZE]);
 	for (auto& RenderObject : m_pRenderObjects)
 	{
-		if (RenderObject->GetVisible() && RenderObject->mObjectType != ObjectType::Terrain)
+		if (RenderObject->GetVisible() && RenderObject->mObjectType != ObjectType::Terrain && RenderObject->mObjectType != ObjectType::Grass)
 		{
 			Context.PIXBeginEvent(RenderObject->GetName().c_str());
 			RenderObject->Draw(Context);
@@ -808,6 +836,8 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 				Context.PIXBeginEvent(L"Terrain Depth PrePass");
 				for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Terrain])
 					obj->DrawDepthOnly(Context);
+				for (auto& grassObj : m_pRenderObjectsType[(int)ObjectType::Grass])
+					grassObj->DrawDepthOnly(Context);
 				Context.PIXEndEvent();
 
 				//Resolve Depth Buffer if MSAA
@@ -949,6 +979,17 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 				}
 				Context.PIXEndEvent();
 
+				Context.PIXBeginEvent(L"Grass");
+				for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Grass])
+				{
+					if (obj->GetVisible())
+					{
+						obj->Draw(Context);
+					}
+				}
+				Context.PIXEndEvent();
+				Context.SetRootSignature(*m_pRootSignature);
+
 				DefaultMeshPass.RenderMeshes(MeshRenderPass::eOpaque, Context, mSceneView.mMainConstants);
 
 				}
@@ -1057,6 +1098,8 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 			Context.PIXBeginEvent(L"Terrain Depth PrePass");
 			for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Terrain])
 				obj->DrawDepthOnly(Context);
+				for (auto& grassObj : m_pRenderObjectsType[(int)ObjectType::Grass])
+					grassObj->DrawDepthOnly(Context);
 			Context.PIXEndEvent();
 
 			if (m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
@@ -1180,6 +1223,17 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 					}
 				}
 				Context.PIXEndEvent();
+
+				Context.PIXBeginEvent(L"Grass");
+				for (auto& obj : m_pRenderObjectsType[(int)ObjectType::Grass])
+				{
+					if (obj->GetVisible())
+					{
+						obj->Draw(Context);
+					}
+				}
+				Context.PIXEndEvent();
+				Context.SetRootSignature(*m_pRootSignature);
 
 				DefaultMeshPass.RenderMeshes(MeshRenderPass::eOpaque, Context, mSceneView.mMainConstants);
 

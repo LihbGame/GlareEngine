@@ -21,6 +21,7 @@
 #include "Terrain/Terrain.h"
 #include "Ocean/Ocean.h"
 #include "Terrain/ProceduralTerrain.h"
+#include "Grass/ProceduralGrass.h"
 #include "Graphics/Render.h"
 #include "Model/Model.h"
 #include "Model/glTFModelLoader.h"
@@ -103,6 +104,7 @@ private:
 	unique_ptr<CSky> mSky;
 	//Procedural Terrain
 	unique_ptr<ProceduralTerrain> mProceduralTerrain;
+	unique_ptr<ProceduralGrass> mProceduralGrass;
 	// The demo starts in a non-terrain scene, so the saved setting initially belongs to Terrain.
 	bool mInactiveTiledLighting = false;
 	//Shadow map
@@ -294,6 +296,8 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			mProceduralTerrain->SetName(L"Procedural Terrain");
 			//Terrain scene: dedicated scene with only terrain + sky
 			gScenes[5]->AddObjectToScene(mProceduralTerrain.get());
+			mProceduralGrass = make_unique<ProceduralGrass>(mProceduralTerrain.get());
+			gScenes[5]->AddObjectToScene(mProceduralGrass.get());
 			gScenes[5]->Finalize();
 
 			InitializeContext.Finish(true);
