@@ -6,6 +6,7 @@
 #include "CompiledShaders/OceanRowsCS.h"
 #include "CompiledShaders/OceanColumnsCS.h"
 #include "CompiledShaders/OceanSurfaceCS.h"
+#include "CompiledShaders/OceanTrailCS.h"
 #include "CompiledShaders/OceanSkyVS.h"
 #include "CompiledShaders/OceanSkyPS.h"
 #include "CompiledShaders/OceanVS.h"
@@ -28,8 +29,9 @@ namespace
 		XMFLOAT4 lengths{ 653, 97, 13, 0 };
 		XMFLOAT4 sun, optics;
 		XMFLOAT4 grid{ Sectors, Rings, 18000, 0 };
+		XMFLOAT4 trailCenter;
 	};
-	static_assert(sizeof(OceanConstants) == 256);
+	static_assert(sizeof(OceanConstants) == 272);
 }
 
 void Ocean::Initialize()
@@ -54,11 +56,22 @@ void Ocean::Initialize()
 	mSurface.SetComputeShader(g_pOceanSurfaceCS, sizeof(g_pOceanSurfaceCS));
 	mSurface.Finalize();
 
+	mTrailRS.Reset(3, 2);
+	mTrailRS[0].InitAsConstantBuffer(0);
+	mTrailRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 4);
+	mTrailRS[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 1);
+	mTrailRS.InitStaticSampler(0, SamplerLinearWrapDesc);
+	mTrailRS.InitStaticSampler(1, SamplerLinearBorderDesc);
+	mTrailRS.Finalize(L"Ocean Foam Transport");
+	mTrailPSO.SetRootSignature(mTrailRS);
+	mTrailPSO.SetComputeShader(g_pOceanTrailCS, sizeof(g_pOceanTrailCS));
+	mTrailPSO.Finalize();
+
 	mDrawRS.Reset(2, 1);
 	mDrawRS[0].InitAsConstantBuffer(0);
-	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 6);
+	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 7);
 	SamplerDesc oceanSampler = SamplerAnisoWrapDesc;
-	oceanSampler.MaxAnisotropy = 4;
+	oceanSampler.MaxAnisotropy = 8;
 	mDrawRS.InitStaticSampler(0, oceanSampler);
 	mDrawRS.Finalize(L"Ocean Draw", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 	for (GraphicsPSO* pso : { &mSky, &mWater, &mWire })
@@ -99,6 +112,8 @@ void Ocean::Initialize()
 	mIndices.Create(L"Ocean radial grid", static_cast<uint32_t>(indices.size()), sizeof(uint32_t), indices.data());
 
 	mScratch.Create(L"Ocean FFT scratch", Resolution, Resolution, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+	mTrail[0].Create(L"Ocean Foam Trail A", OceanTrailResolution, OceanTrailResolution, 1, DXGI_FORMAT_R16G16_FLOAT);
+	mTrail[1].Create(L"Ocean Foam Trail B", OceanTrailResolution, OceanTrailResolution, 1, DXGI_FORMAT_R16G16_FLOAT);
 	for (uint32_t c = 0; c < 3; ++c)
 	{
 		const auto suffix = std::to_wstring(c);
@@ -131,8 +146,17 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	cb.sun = { sinf(az) * cosf(el), sinf(el), cosf(az) * cosf(el), s.intensity };
 	cb.optics = { s.foam, s.ripples, s.haze, sky ? 1.0f : 0.0f };
 
+	// Scroll in whole texels so camera motion cannot blur the accumulated foam.
+	const auto previousCenter = mTrailCenter;
+	if (dt > 0.0f || mReset)
+	{
+		mTrailCenter.x = std::round(cb.eye.x / OceanTrailSpacing) * OceanTrailSpacing;
+		mTrailCenter.y = std::round(cb.eye.z / OceanTrailSpacing) * OceanTrailSpacing;
+	}
+	cb.trailCenter = { mTrailCenter.x, mTrailCenter.y, previousCenter.x, previousCenter.y };
+
 	auto& compute = context.GetComputeContext();
-	D3D12_CPU_DESCRIPTOR_HANDLE textures[6];
+	D3D12_CPU_DESCRIPTOR_HANDLE textures[7];
 	context.PIXBeginEvent(L"Ocean FFT and foam");
 	for (uint32_t c = 0; c < 3; ++c)
 	{
@@ -165,10 +189,26 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 		compute.SetDynamicDescriptors(1, 0, 2, inputs);
 		compute.SetDynamicDescriptors(2, 0, 4, outputs);
 		compute.Dispatch2D(Resolution, Resolution, 8, 8);
-		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		textures[c] = displacement.GetSRV();
 		textures[3 + c] = surface.GetSRV();
 	}
+	context.PIXEndEvent();
+
+	context.PIXBeginEvent(L"Ocean foam transport");
+	auto& previousTrail = mTrail[mFrame ^ 1];
+	auto& trail = mTrail[mFrame];
+	compute.TransitionResource(previousTrail, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	compute.TransitionResource(trail, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	compute.SetRootSignature(mTrailRS);
+	compute.SetPipelineState(mTrailPSO);
+	compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+	D3D12_CPU_DESCRIPTOR_HANDLE trailInputs[] = { textures[3], textures[4], textures[5], previousTrail.GetSRV() };
+	compute.SetDynamicDescriptors(1, 0, 4, trailInputs);
+	compute.SetDynamicDescriptor(2, 0, trail.GetUAV());
+	compute.Dispatch2D(OceanTrailResolution, OceanTrailResolution, 8, 8);
+	compute.TransitionResource(trail, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	textures[6] = trail.GetSRV();
 	context.PIXEndEvent();
 	mReset = false;
 	mFrame ^= 1;
@@ -182,7 +222,7 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	context.SetViewportAndScissor(0, 0, g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetHeight());
 	context.SetRootSignature(mDrawRS);
 	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
-	context.SetDynamicDescriptors(1, 0, 6, textures);
+	context.SetDynamicDescriptors(1, 0, _countof(textures), textures);
 	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	if (sky)
 	{

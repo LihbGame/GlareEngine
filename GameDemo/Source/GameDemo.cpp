@@ -1,4 +1,4 @@
-﻿#include <string_view>
+﻿#include <atomic>
 #include "Engine/EngineUtility.h"
 #include "Engine/GameCore.h"
 #include "Graphics/GraphicsCore.h"
@@ -92,6 +92,7 @@ protected:
 private:
 	//scene
 	vector<Scene*> gScenes;
+	std::atomic_bool mSharedResourcesReady{ false };
 	//Scene data 
 	vector<unique_ptr<InstanceModel>> mModels;
 	vector<unique_ptr<glTFInstanceModel>> mGLTFModels;
@@ -164,7 +165,8 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 		SceneLights[2].Strength = { 0.5f, 0.5f, 0.5f };
 
 		gScenes.push_back(mSceneManager->CreateScene("Sponza"));
-		gScenes.push_back(mSceneManager->CreateScene("SciFi Helmet"));
+		Scene* helmet = mSceneManager->CreateScene("SciFi Helmet");
+		gScenes.push_back(helmet);
 		gScenes.push_back(mSceneManager->CreateScene("Damaged Helmet"));
 		gScenes.push_back(mSceneManager->CreateScene("Flight Helmet"));
 		gScenes.push_back(mSceneManager->CreateScene("Blue Tree"));
@@ -174,15 +176,11 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 		ocean->EnableOcean();
 		gScenes.push_back(ocean);
 		mEngineUI->SetScenes(gScenes);
-		for (int i = 1; i < __argc; ++i)
-			if (__wargv && std::wstring_view(__wargv[i]) == L"-ocean")
-				mEngineUI->SetSceneIndex(static_cast<int>(gScenes.size() - 1));
+		mEngineUI->SetSceneIndex(static_cast<int>(gScenes.size() - 1));
+		mEngineUI->SetShowSky(true);
 
 		//Initialize all material PSO
 		Render::InitializePSO();
-
-		//set global scene
-		EngineGlobal::gCurrentScene = gScenes[1];
 
 		for (auto& scene : gScenes)
 		{
@@ -225,17 +223,21 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 				scene->AddObjectToScene(mSky.get());
 		}
 
+		// The procedural ocean can render while the other scenes upload their assets.
+		ocean->Finalize();
+		EngineGlobal::gCurrentScene = ocean;
+
 		InitializeContext.Flush(true);
 		//Release Upload Temporary Textures (must flush GPU command wait for texture already load in GPU)
 		TextureManager::GetInstance(CommandList)->ReleaseUploadTextures();
 
 		//Load and Initialize Models in work threads
-		EngineThread::Get().AddTask([this, ocean]() {
+		EngineThread::Get().AddTask([this, helmet]() {
 			GraphicsContext& InitializeContext = GraphicsContext::Begin(L"Load and Initialize Models");
 			ID3D12GraphicsCommandList* CommandList = InitializeContext.GetCommandList();
 
-			//Baking GI Data
-			EngineGlobal::gCurrentScene->BakingGIData(InitializeContext);
+			// Bake shared GI from the HDR sky. The ocean has its own procedural sky.
+			helmet->BakingGIData(InitializeContext);
 
 			//GLTF models
 			LoadGITFModel(L"SciFiHelmet/glTF/SciFiHelmet.gltf",80);
@@ -267,7 +269,8 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			gScenes[0]->Finalize();
 
 			// Scene 2
-			gScenes[1]->AddGLTFModelToScene(mGLTFModels[0].get()); gScenes[1]->Finalize();
+			helmet->AddGLTFModelToScene(mGLTFModels[0].get());
+			helmet->Finalize();
 			// Scene 3
 			gScenes[2]->AddGLTFModelToScene(mGLTFModels[1].get()); gScenes[2]->Finalize();
 			// Scene 4
@@ -302,9 +305,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			//Copy Descriptors Texture Heap
 			Render::CopyTextureHeap();
 
-			//Enable sky after all scenes are fully loaded
-			mEngineUI->SetShowSky(true);
-			ocean->Finalize();
+			mSharedResourcesReady = true;
 #if USE_RUNTIME_PSO
 			// Start watching only after all scene pipelines have been registered.
 			RuntimePSOManager::Get().StartRuntimePSOThread();
@@ -377,7 +378,9 @@ void App::Update(float DeltaTime)
 void App::UpdateSceneState(float DeltaTime)
 {
 	Scene* selectedScene = gScenes[mEngineUI->GetSceneIndex()];
-	if (selectedScene->LoadingFinish && EngineGlobal::gCurrentScene != selectedScene)
+	// Finalize can precede the shared GPU upload. Keep the ocean visible until
+	// the selected scene and its lighting resources are both ready.
+	if (EngineGlobal::gCurrentScene != selectedScene && mSharedResourcesReady && selectedScene->LoadingFinish)
 	{
 		// Keep the terrain toggle independent of the shared setting for all other scenes.
 		if ((EngineGlobal::gCurrentScene->GetName() == "Terrain") != (selectedScene->GetName() == "Terrain"))

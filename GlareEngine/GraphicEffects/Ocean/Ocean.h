@@ -14,11 +14,14 @@ public:
 private:
 	void Initialize();
 
-	GlareEngine::RootSignature mFftRS, mSurfaceRS, mDrawRS;
+	GlareEngine::RootSignature mFftRS, mSurfaceRS, mTrailRS, mDrawRS;
 	GlareEngine::ComputePSO mRows{ L"Ocean Rows" }, mColumns{ L"Ocean Columns" }, mSurface{ L"Ocean Surface" };
+	GlareEngine::ComputePSO mTrailPSO{ L"Ocean Foam Transport" };
 	GlareEngine::GraphicsPSO mSky{ L"Ocean Sky" }, mWater{ L"Ocean Water" }, mWire{ L"Ocean Wireframe" };
 	GlareEngine::TypedBuffer mIndices{ DXGI_FORMAT_R32_UINT };
 	GlareEngine::ColorBuffer mScratch, mDisplacement[3], mHistory[2][3];
+	GlareEngine::ColorBuffer mTrail[2];
+	DirectX::XMFLOAT2 mTrailCenter{};
 
 	struct Settings
 	{

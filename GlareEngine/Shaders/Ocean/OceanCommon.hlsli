@@ -14,7 +14,20 @@ cbuffer OceanConstants : register(b0)
     float4 Sun;
     float4 Optics;      // foam, ripples, haze, sky visibility
     float4 Grid;        // sectors, rings, radius, foam frequency
+    float4 TrailCenter; // current and previous centers in material coordinates
 };
+
+static const float TrailExtent = OceanTrailResolution * OceanTrailSpacing;
+
+float BreakingFoam(float compression)
+{
+    return smoothstep(Waves.y + 0.09, Waves.y + 0.23, compression) * smoothstep(2.0, 10.0, Wind.z);
+}
+
+float2 FoamDrift()
+{
+    return Wind.xy * (0.015 * Wind.z);
+}
 
 struct OceanVertex
 {

@@ -5,6 +5,7 @@ Texture2D<float4> Displacement[3] : register(t0);
 Texture2D<float4> Swell : register(t3);
 Texture2D<float4> Chop : register(t4);
 Texture2D<float4> Ripples : register(t5);
+Texture2D<float2> FoamTrail : register(t6);
 SamplerState OceanSampler : register(s0);
 
 // Unpolarized dielectric Fresnel at an air/water interface.
@@ -101,11 +102,15 @@ float4 main(OceanVertex input) : SV_Target
     float3 viewDelta = Eye.xyz - input.world;
     float distanceToEye = max(length(viewDelta), 1e-4);
     float3 v = viewDelta / distanceToEye;
-    float2 axes = float2(length(ddx_fine(p)), length(ddy_fine(p)));
-    float footprint = max(axes.x, axes.y);
+    float2 dx = ddx_fine(p);
+    float2 dy = ddy_fine(p);
+    float footprint = max(length(dx), length(dy));
 
-    // Keep directional detail at grazing angles, then fold unresolved energy into roughness.
-    float3 resolved = 1.0 - smoothstep(6.0, 19.0, footprint * OceanResolution / Lengths.xyz);
+    // Anisotropic filtering preserves detail across a grazing pixel's short axis.
+    // Limit the extension along its long axis because the surface has only four mips.
+    float area = abs(dx.x * dy.y - dx.y * dy.x);
+    float filteredWidth = max(sqrt(area), 0.67 * footprint);
+    float3 resolved = 1.0 - smoothstep(6.0, 19.0, filteredWidth * OceanResolution / Lengths.xyz);
     float4 swell = Swell.Sample(OceanSampler, OceanUV(p, 0)) * resolved.x;
     float4 chop = Chop.Sample(OceanSampler, OceanUV(p, 1)) * resolved.y;
     float4 ripple = Ripples.Sample(OceanSampler, OceanUV(p, 2)) * resolved.z;
@@ -122,7 +127,19 @@ float4 main(OceanVertex input) : SV_Target
     float crest = smoothstep(-0.28, 1.85, input.world.y) *
         (0.29 + 0.71 * smoothstep(0.03, 0.39, swell.w + 0.42 * chop.w));
     float coverage = swell.z * 0.86 + chop.z + ripple.z * (0.23 + 1.3 * breakers);
-    float foam = Whitecaps(p, footprint, coverage, compression, crest);
+    // Fade to the filtered cascade history before the local field ends or
+    // becomes subpixel. Its two channels must be filtered with the same weights.
+    float2 trailOffset = (p - TrailCenter.xy) / TrailExtent;
+    float2 trail = FoamTrail.Sample(OceanSampler, 0.5 + trailOffset);
+    float local = 1.0 - smoothstep(0.34, 0.48, length(trailOffset));
+    local *= 1.0 - smoothstep(1.5, 4.0, footprint / OceanTrailSpacing);
+    float age = trail.y / max(trail.x, 1e-4);
+    float residual = local * trail.x;
+    float fresh = BreakingFoam(compression) * (0.48 + 0.72 * crest);
+    // The same breaker can feed both histories. Count its coverage only once.
+    float mass = max(coverage, residual) + fresh;
+    float aged = smoothstep(0.15, 1.8, age) * residual / max(mass, 1e-4);
+    float foam = Whitecaps(p, footprint, mass, aged);
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
     float3 bulkNormal = normalize(float3(-macroSlope.x, 1.0, -macroSlope.y));
     float variance = dot(ddx_fine(n), ddx_fine(n)) + dot(ddy_fine(n), ddy_fine(n));
@@ -141,6 +158,7 @@ float4 main(OceanVertex input) : SV_Target
 
     float wrap = saturate(0.31 + 0.69 * dot(normalize(lerp(bulkNormal, n, 0.42)), Sun.xyz));
     float3 foamColor = float3(0.24, 0.34, 0.46) + sunlight * visibility * (0.13 + 0.76 * wrap);
+    foamColor *= lerp(1.0, float3(0.65, 0.78, 0.84), aged);
     radiance = lerp(radiance, foamColor, foam);
     float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
     return float4(lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz)) * Optics.w, haze), 1.0);

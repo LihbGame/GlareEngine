@@ -30,19 +30,17 @@ float FoamWalls(float2 p, float pixelWidth)
     return 1.0 - smoothstep(0.12 - aa, 0.12 + aa, gap);
 }
 
-float Whitecaps(float2 p, float footprint, float coverage, float compression, float crest)
+float Whitecaps(float2 p, float footprint, float mass, float aged)
 {
-    float breaking = smoothstep(Waves.y + 0.09, Waves.y + 0.23, compression);
-    float fresh = breaking * smoothstep(2.0, 10.0, Wind.z) * (0.48 + 0.72 * crest);
-    float mass = Optics.x * (coverage + fresh);
-    float opacity = 1.0 - exp2(-2.14 * mass);
+    float opacity = 1.0 - exp2(-2.14 * Optics.x * mass);
     float width = footprint * Grid.w;
-    float detail = (1.0 - smoothstep(0.10, 0.42, width)) * smoothstep(0.01, 0.08, opacity);
+    float detail = 1.0 - smoothstep(0.16, 0.64, width);
     [branch]
-    if (detail <= 0.0)
+    if (detail <= 0.0 || opacity <= 0.0)
         return opacity;
 
-    // Anchor the pattern to the moving surface, not to the projected screen grid.
+    // Carry the fine pattern with the same mean drift as the foam history.
+    p -= FoamDrift() * Simulation.x;
     float2 q = float2(dot(p, Wind.xy), dot(p, float2(-Wind.y, Wind.x))) * Grid.w;
     float bend = OceanNoise(q * 0.94) - 0.5;
     q += float2(-0.19, 0.32) * bend;
@@ -52,13 +50,22 @@ float Whitecaps(float2 p, float footprint, float coverage, float compression, fl
     float grain = OceanNoise(q * 17.5 + lace) - 0.5;
     float thread = OceanNoise(eddy * float2(8.5, 26.0) + float2(lace, streaks) * 2.7) - 0.5;
     float ridges = 0.18 - abs(lace);
-    float shape = 0.72 * streaks + 0.32 * bend;
-    shape += (0.55 * ridges + 0.38 * lace) * (1.0 - smoothstep(0.046, 0.15, width));
+    // Let broad patches outlast the narrower streaks at grazing angles.
+    float shape = 0.32 * bend + 0.72 * streaks * (1.0 - smoothstep(0.16, 0.36, width));
+    float laceDetail = 1.0 - smoothstep(0.046, 0.15, width);
+    shape += (0.55 * ridges + 0.38 * lace) * laceDetail;
     shape += (0.46 * grain + 0.52 * thread) * (1.0 - smoothstep(0.012, 0.055, width));
 
     // Windrows drain into ribbons while active breakers retain dense white cores.
     float sheet = smoothstep(0.11, 0.90, opacity + shape) * saturate(0.37 + 1.3 * opacity);
-    float pores = smoothstep(0.16, 0.48, -lace - 0.54 * grain - 0.40 * streaks);
+    // Fade the sheet itself at thin edges. Blending back to raw opacity here
+    // would brighten the perimeter of holes where the sheet has drained away.
+    sheet *= smoothstep(0.0, 0.12, opacity);
+    // Open gaps along the ribbons as they drain, even after individual bubbles
+    // are too small to resolve. Keep the denser ridges visible between gaps.
+    float gaps = smoothstep(-0.18, 0.22, -lace - 0.28 * streaks);
+    sheet *= 1.0 - 0.72 * aged * gaps * laceDetail;
+    float pores = smoothstep(0.16, 0.48, -lace - 0.54 * grain - 0.40 * streaks + 0.19 * aged);
     sheet *= 1.0 - 0.79 * pores * (1.0 - smoothstep(0.016, 0.06, width));
     float resolved = (1.0 - smoothstep(0.004, 0.021, width)) * smoothstep(0.01, 0.12, sheet);
     [branch]
@@ -68,7 +75,7 @@ float Whitecaps(float2 p, float footprint, float coverage, float compression, fl
         float fleck = OceanNoise(eddy * 39.0 + 1.6 * grain) - 0.5;
         float2 curl = float2(0.54 * grain + 1.8 * lace, 0.35 * fleck - 0.72 * grain);
         float walls = FoamWalls(eddy * float2(22.0, 27.0) + curl, width * 29.0);
-        float filled = saturate(0.46 + 0.37 * opacity + 0.50 * fleck + 0.19 * grain);
+        float filled = saturate(0.46 + 0.37 * opacity + 0.50 * fleck + 0.19 * grain - 0.20 * aged);
         float bubbles = lerp(sheet * filled, sheet, walls * saturate(0.48 + grain + fleck));
         sheet = lerp(sheet, bubbles, resolved);
     }
