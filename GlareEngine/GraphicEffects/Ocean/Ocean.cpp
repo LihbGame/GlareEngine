@@ -1,4 +1,5 @@
 #include "Ocean.h"
+#include "VolumetricClouds/VolumetricClouds.h"
 #include "Ocean/OceanConfig.hlsli"
 #include "Graphics/BufferManager.h"
 #include "Graphics/SamplerManager.h"
@@ -67,12 +68,13 @@ void Ocean::Initialize()
 	mTrailPSO.SetComputeShader(g_pOceanTrailCS, sizeof(g_pOceanTrailCS));
 	mTrailPSO.Finalize();
 
-	mDrawRS.Reset(2, 1);
+	mDrawRS.Reset(2, 2);
 	mDrawRS[0].InitAsConstantBuffer(0);
-	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 7);
+	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 9);
 	SamplerDesc oceanSampler = SamplerAnisoWrapDesc;
 	oceanSampler.MaxAnisotropy = 8;
 	mDrawRS.InitStaticSampler(0, oceanSampler);
+	mDrawRS.InitStaticSampler(1, SamplerLinearClampDesc);
 	mDrawRS.Finalize(L"Ocean Draw", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 	for (GraphicsPSO* pso : { &mSky, &mWater, &mWire })
 	{
@@ -123,7 +125,7 @@ void Ocean::Initialize()
 	}
 }
 
-void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky, bool wireframe)
+void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky, bool wireframe, VolumetricClouds& clouds)
 {
 	if (!mIndices.GetElementCount())
 		Initialize();
@@ -156,7 +158,7 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	cb.trailCenter = { mTrailCenter.x, mTrailCenter.y, previousCenter.x, previousCenter.y };
 
 	auto& compute = context.GetComputeContext();
-	D3D12_CPU_DESCRIPTOR_HANDLE textures[7];
+	D3D12_CPU_DESCRIPTOR_HANDLE textures[9];
 	context.PIXBeginEvent(L"Ocean FFT and foam");
 	for (uint32_t c = 0; c < 3; ++c)
 	{
@@ -220,16 +222,28 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	context.ClearDepth(g_SceneDepthBuffer, REVERSE_Z ? 0.0f : 1.0f);
 	context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV());
 	context.SetViewportAndScissor(0, 0, g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetHeight());
+	// The cloud pass draws the sky and optionally supplies lighting for the water.
+	const bool cloudy = sky && clouds.Enabled;
+	if (cloudy)
+	{
+		clouds.Render(context, view, cb.sun, true);
+		context.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_DEPTH_WRITE, true);
+		context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV());
+	}
+	cb.simulation.z = cloudy ? 1.0f : 0.0f;
+	textures[7] = cloudy ? clouds.Reflection() : textures[3];
+	textures[8] = cloudy ? clouds.Shadow() : textures[3];
+
 	context.SetRootSignature(mDrawRS);
 	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
 	context.SetDynamicDescriptors(1, 0, _countof(textures), textures);
 	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	if (sky)
+	if (sky && !cloudy)
 	{
 		context.SetPipelineState(mSky);
 		context.Draw(3);
 	}
-	else
+	else if (!sky)
 	{
 		float black[] = { 0, 0, 0, 1 };
 		context.ClearColor(g_SceneColorBuffer, black);

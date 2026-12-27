@@ -154,20 +154,20 @@ void GlareEngine::InitializeRenderingBuffers(uint32_t NativeWidth, uint32_t Nati
 	uint32_t BloomHeight = Math::AlignUp(NativeHeight / 2, 128);
 	g_LumaBloom.Create(L"Luminance Buffer", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R8_UINT);
 	// 1/2 
-	g_aBloomUAV1[0].Create(L"Bloom Buffer 1a", BloomWidth, BloomHeight, 1, DefaultHDRColorFormat);
-	g_aBloomUAV1[1].Create(L"Bloom Buffer 1b", BloomWidth, BloomHeight, 1, DefaultHDRColorFormat);
+	g_aBloomUAV1[0].Create(L"Bloom Buffer 1a", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV1[1].Create(L"Bloom Buffer 1b", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/4
-	g_aBloomUAV2[0].Create(L"Bloom Buffer 2a", BloomWidth / 2, BloomHeight / 2, 1, DefaultHDRColorFormat);
-	g_aBloomUAV2[1].Create(L"Bloom Buffer 2b", BloomWidth / 2, BloomHeight / 2, 1, DefaultHDRColorFormat);
+	g_aBloomUAV2[0].Create(L"Bloom Buffer 2a", BloomWidth / 2, BloomHeight / 2, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV2[1].Create(L"Bloom Buffer 2b", BloomWidth / 2, BloomHeight / 2, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/8
-	g_aBloomUAV3[0].Create(L"Bloom Buffer 3a", BloomWidth / 4, BloomHeight / 4, 1, DefaultHDRColorFormat);
-	g_aBloomUAV3[1].Create(L"Bloom Buffer 3b", BloomWidth / 4, BloomHeight / 4, 1, DefaultHDRColorFormat);
+	g_aBloomUAV3[0].Create(L"Bloom Buffer 3a", BloomWidth / 4, BloomHeight / 4, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV3[1].Create(L"Bloom Buffer 3b", BloomWidth / 4, BloomHeight / 4, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/16
-	g_aBloomUAV4[0].Create(L"Bloom Buffer 4a", BloomWidth / 8, BloomHeight / 8, 1, DefaultHDRColorFormat);
-	g_aBloomUAV4[1].Create(L"Bloom Buffer 4b", BloomWidth / 8, BloomHeight / 8, 1, DefaultHDRColorFormat);
+	g_aBloomUAV4[0].Create(L"Bloom Buffer 4a", BloomWidth / 8, BloomHeight / 8, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV4[1].Create(L"Bloom Buffer 4b", BloomWidth / 8, BloomHeight / 8, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/32
-	g_aBloomUAV5[0].Create(L"Bloom Buffer 5a", BloomWidth / 16, BloomHeight / 16, 1, DefaultHDRColorFormat);
-	g_aBloomUAV5[1].Create(L"Bloom Buffer 5b", BloomWidth / 16, BloomHeight / 16, 1, DefaultHDRColorFormat);
+	g_aBloomUAV5[0].Create(L"Bloom Buffer 5a", BloomWidth / 16, BloomHeight / 16, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV5[1].Create(L"Bloom Buffer 5b", BloomWidth / 16, BloomHeight / 16, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 
 	//Luminance Histogram
 	g_Histogram.Create(L"Histogram", 256, 4);
@@ -340,20 +340,20 @@ void GlareEngine::ResizeDisplayDependentBuffers(uint32_t NativeWidth, uint32_t N
 	uint32_t BloomHeight = Math::AlignUp(NativeHeight / 2, 128);
 	g_LumaBloom.Create(L"Luminance Buffer", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R8_UINT);
 	// 1/2 
-	g_aBloomUAV1[0].Create(L"Bloom Buffer 1a", BloomWidth, BloomHeight, 1, DefaultHDRColorFormat);
-	g_aBloomUAV1[1].Create(L"Bloom Buffer 1b", BloomWidth, BloomHeight, 1, DefaultHDRColorFormat);
+	g_aBloomUAV1[0].Create(L"Bloom Buffer 1a", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV1[1].Create(L"Bloom Buffer 1b", BloomWidth, BloomHeight, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/4
-	g_aBloomUAV2[0].Create(L"Bloom Buffer 2a", BloomWidth / 2, BloomHeight / 2, 1, DefaultHDRColorFormat);
-	g_aBloomUAV2[1].Create(L"Bloom Buffer 2b", BloomWidth / 2, BloomHeight / 2, 1, DefaultHDRColorFormat);
+	g_aBloomUAV2[0].Create(L"Bloom Buffer 2a", BloomWidth / 2, BloomHeight / 2, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV2[1].Create(L"Bloom Buffer 2b", BloomWidth / 2, BloomHeight / 2, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/8
-	g_aBloomUAV3[0].Create(L"Bloom Buffer 3a", BloomWidth / 4, BloomHeight / 4, 1, DefaultHDRColorFormat);
-	g_aBloomUAV3[1].Create(L"Bloom Buffer 3b", BloomWidth / 4, BloomHeight / 4, 1, DefaultHDRColorFormat);
+	g_aBloomUAV3[0].Create(L"Bloom Buffer 3a", BloomWidth / 4, BloomHeight / 4, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV3[1].Create(L"Bloom Buffer 3b", BloomWidth / 4, BloomHeight / 4, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/16
-	g_aBloomUAV4[0].Create(L"Bloom Buffer 4a", BloomWidth / 8, BloomHeight / 8, 1, DefaultHDRColorFormat);
-	g_aBloomUAV4[1].Create(L"Bloom Buffer 4b", BloomWidth / 8, BloomHeight / 8, 1, DefaultHDRColorFormat);
+	g_aBloomUAV4[0].Create(L"Bloom Buffer 4a", BloomWidth / 8, BloomHeight / 8, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV4[1].Create(L"Bloom Buffer 4b", BloomWidth / 8, BloomHeight / 8, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 	// 1/32
-	g_aBloomUAV5[0].Create(L"Bloom Buffer 5a", BloomWidth / 16, BloomHeight / 16, 1, DefaultHDRColorFormat);
-	g_aBloomUAV5[1].Create(L"Bloom Buffer 5b", BloomWidth / 16, BloomHeight / 16, 1, DefaultHDRColorFormat);
+	g_aBloomUAV5[0].Create(L"Bloom Buffer 5a", BloomWidth / 16, BloomHeight / 16, 1, DXGI_FORMAT_R11G11B10_FLOAT);
+	g_aBloomUAV5[1].Create(L"Bloom Buffer 5b", BloomWidth / 16, BloomHeight / 16, 1, DXGI_FORMAT_R11G11B10_FLOAT);
 
 	g_LumaBuffer.Create(L"Luminance", NativeWidth, NativeHeight, 1, DXGI_FORMAT_R8_UNORM);
 

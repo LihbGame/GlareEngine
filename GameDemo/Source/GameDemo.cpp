@@ -174,6 +174,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 	
 		Scene* ocean = mSceneManager->CreateScene("Ocean");
 		ocean->EnableOcean();
+		ocean->EnableVolumetricClouds();
 		gScenes.push_back(ocean);
 		mEngineUI->SetScenes(gScenes);
 		mEngineUI->SetSceneIndex(static_cast<int>(gScenes.size() - 1));
@@ -205,6 +206,7 @@ void App::InitializeScene(ID3D12GraphicsCommandList* CommandList,GraphicsContext
 			else if (scene->GetName() == "Terrain")
 			{
 				scene->UseTerrainShadowProfile = true;
+				scene->EnableVolumetricClouds();
 				SceneLights[0].Strength = { 3.5f, 3.5f, 3.5f };
 				SceneLights[1].Strength = { 1.5f, 1.5f, 1.5f };
 				SceneLights[2].Strength = { 1.5f, 1.5f, 1.5f };

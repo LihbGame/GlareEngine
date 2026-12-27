@@ -9,6 +9,7 @@
 class ShadowMap;
 class EngineGUI;
 class Ocean;
+class VolumetricClouds;
 
 using Render::RasterRenderPipelineType;
 
@@ -42,6 +43,7 @@ public:
 	Scene(string name, ID3D12GraphicsCommandList* pCommandList);
 	~Scene();
 	void EnableOcean();
+	void EnableVolumetricClouds(bool enabled = true);
 	const Ocean* GetOcean() const { return mOcean.get(); }
 public:
 	string GetName() { return mName; }
@@ -107,6 +109,7 @@ public:
 	bool UseTerrainShadowProfile = false;
 private:
 	void UpdateMainConstantBuffer(float DeltaTime);
+	void RenderClouds(GraphicsContext& context, bool msaa);
 	void ForwardRendering();
 	void ForwardRendering(RasterRenderPipelineType renderPipeline);
 	void DeferredRendering(RasterRenderPipelineType renderPipeline);
@@ -144,5 +147,6 @@ private:
 
 	DXRRenderer mDXRRenderer;
 	unique_ptr<Ocean> mOcean;
+	unique_ptr<VolumetricClouds> mClouds;
 };
 

@@ -6,6 +6,9 @@ Texture2D<float4> Swell : register(t3);
 Texture2D<float4> Chop : register(t4);
 Texture2D<float4> Ripples : register(t5);
 Texture2D<float2> FoamTrail : register(t6);
+Texture2D<float4> CloudReflection : register(t7);
+Texture2D<float> CloudShadow : register(t8);
+SamplerState CloudClamp : register(s1);
 SamplerState OceanSampler : register(s0);
 
 // Unpolarized dielectric Fresnel at an air/water interface.
@@ -146,11 +149,25 @@ float4 main(OceanVertex input) : SV_Target
     float roughness = 0.022 + 0.071 * (1.0 - dot(resolved, float3(0.25, 0.35, 0.4)));
     float alpha = sqrt(roughness * roughness + min(0.015, variance * 0.095));
     float visibility = WaveVisibility(p, input.world, distanceToEye);
-    float3 sunlight = SunTint() * Sun.w;
+    float cloudVisibility = 1.0;
+    if (Simulation.z > 0.0)
+    {
+        float2 uv = (input.world.xz - Eye.xz) / ShadowExtent + 0.5;
+        float shadow = CloudShadow.SampleLevel(CloudClamp, uv, 0);
+        float fade = smoothstep(0.40, 0.50, max(abs(uv.x - 0.5), abs(uv.y - 0.5)));
+        cloudVisibility = lerp(shadow, 1.0, fade);
+    }
+    float3 sunlight = SunTint(Sun) * Sun.w * cloudVisibility;
     float3 water = WaterColumn(p, v, n, crest, visibility, sunlight, footprint);
 
     float3 r = reflect(-v, n);
-    float3 sky = SkyRadiance(r, true) * Optics.w;
+    float3 sky = SkyRadiance(r, true, Sun, Eye.y) * Optics.w;
+    if (Simulation.z > 0.0 && r.y > 0.0)
+    {
+        float2 uv = 0.5 + 0.5 * r.xz / (1.0 + r.y);
+        float4 cloud = CloudReflection.SampleLevel(CloudClamp, uv, 0);
+        sky = sky * cloud.a + cloud.rgb;
+    }
     float3 reflection = lerp(water * 0.65, sky, smoothstep(-0.035, 0.17, r.y));
     float fresnel = WaterFresnel(dot(n, v)) * (1.0 - alpha * 1.4);
     float glint = SunGlitter(n, v, alpha) * visibility;
@@ -161,5 +178,5 @@ float4 main(OceanVertex input) : SV_Target
     foamColor *= lerp(1.0, float3(0.65, 0.78, 0.84), aged);
     radiance = lerp(radiance, foamColor, foam);
     float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
-    return float4(lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz)) * Optics.w, haze), 1.0);
+    return float4(lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz), Sun) * Optics.w, haze), 1.0);
 }

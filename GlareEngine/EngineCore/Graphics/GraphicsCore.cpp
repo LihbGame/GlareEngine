@@ -342,6 +342,11 @@ namespace GlareEngine
 			}
 		}
 
+		// Keep smooth HDR gradients through lighting, tone mapping and upscaling.
+		// The legacy packed post-process path still requires R11G11B10.
+		DefaultHDRColorFormat = g_bTypedUAVLoadSupport_R16G16B16A16_FLOAT && g_bTypedUAVLoadSupport_R11G11B10_FLOAT
+			? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R11G11B10_FLOAT;
+
 		g_CommandManager.Create(g_Device);
 
 		// Common state was moved to GraphicsCommon.

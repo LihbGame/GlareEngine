@@ -9,7 +9,7 @@ cbuffer OceanConstants : register(b0)
     float4 Eye;         // camera position, extinction multiplier
     float4 Wind;        // direction XZ, speed at 10 m, amplitude
     float4 Waves;       // choppiness, foam threshold, decay, scattering
-    float4 Simulation;  // time, step, cascade, reset
+    float4 Simulation;  // time, step, cascade (clouds enabled on draw), reset
     float4 Lengths;     // patch lengths, crest sharpness
     float4 Sun;
     float4 Optics;      // foam, ripples, haze, sky visibility

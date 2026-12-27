@@ -10,6 +10,7 @@
 #include "Misc/LightManager.h"
 #include "Terrain/ProceduralTerrain.h"
 #include "Ocean/Ocean.h"
+#include "VolumetricClouds/VolumetricClouds.h"
 #include "PostProcessing/PostProcessing.h"
 #include "PostProcessing/SSAO.h"
 #include "PostProcessing/TemporalAA.h"
@@ -25,6 +26,7 @@ Scene::Scene(string name, ID3D12GraphicsCommandList* pCommandList)
 	m_pCommandList(pCommandList)
 {
 	mSceneView.m_pScene = this;
+	mClouds = make_unique<VolumetricClouds>();
 
 	m_pFSR = FSR::GetInstance();
 }
@@ -34,6 +36,38 @@ Scene::~Scene() = default;
 void Scene::EnableOcean()
 {
 	mOcean = make_unique<Ocean>();
+}
+
+void Scene::EnableVolumetricClouds(bool enabled)
+{
+	mClouds->Enabled = enabled;
+}
+
+void Scene::RenderClouds(GraphicsContext& context, bool msaa)
+{
+	if (!mClouds->Enabled || !m_pGUI->IsShowSky())
+		return;
+
+	const auto& view = mSceneView.mMainConstants;
+	XMFLOAT4 sun{ 0, 1, 0, 0 };
+	if (view.gDirectionalLightsCount > 0)
+	{
+		const auto& light = view.Lights[0];
+		XMStoreFloat4(&sun, XMVector3Normalize(-XMLoadFloat3(&light.Direction)));
+		// The outdoor lighting preset uses a white directional light with strength 3.
+		const float intensity = (light.Strength.x + light.Strength.y + light.Strength.z) / 9.0f;
+		sun.w = sun.y > 0 && view.bEnableDirectionalLight ? std::clamp(intensity, 0.0f, 3.0f) : 0.0f;
+	}
+
+	// Composite after opaque lighting, before transparent geometry.
+	mClouds->Render(context, view, sun, false, msaa);
+
+	// The following mesh passes use the global descriptor tables.
+	context.SetRootSignature(*m_pRootSignature);
+	context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
+	context.SetDescriptorTable((int)RootSignatureType::eCommonSRVs, gTextureHeap[0]);
+	context.SetDescriptorTable((int)RootSignatureType::eCubeTextures, gTextureHeap[COMMONSRVSIZE + COMMONUAVSIZE]);
+	context.SetDescriptorTable((int)RootSignatureType::ePBRTextures, gTextureHeap[MAXCUBESRVSIZE + COMMONSRVSIZE + COMMONUAVSIZE]);
 }
 
 void Scene::Update(float DeltaTime)
@@ -262,7 +296,7 @@ void Scene::RenderScene(RasterRenderPipelineType Type)
 	if (mOcean)
 	{
 		GraphicsContext& context = GraphicsContext::Begin(L"Ocean");
-		mOcean->Render(context, mSceneView.mMainConstants, m_pGUI->IsShowSky(), IsWireFrame);
+		mOcean->Render(context, mSceneView.mMainConstants, m_pGUI->IsShowSky(), IsWireFrame, *mClouds);
 		ScreenProcessing::LinearizeZ(context.GetComputeContext(), *GetCamera(), TemporalAA::GetFrameIndexMod2());
 		context.Finish();
 		ScreenProcessing::Render(*GetCamera());
@@ -334,11 +368,13 @@ void Scene::DrawUI()
 		if (mOcean)
 		{
 			mOcean->DrawUI();
+			mClouds->DrawUI();
 			return;
 		}
 		if (m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Rasterization ||
 			m_pGUI->GetRenderPipelineIndex() == RenderPipeline::Hybrid)
 		{
+			mClouds->DrawUI();
 			for (auto& RenderObject : m_pRenderObjects)
 			{
 				if (RenderObject->GetVisible())
@@ -666,6 +702,8 @@ void Scene::ForwardRendering()
 		Context.GetCommandList()->ResolveSubresource(g_SceneDepthBuffer.GetResource(), 0, g_SceneMSAADepthBuffer.GetResource(), 0, DXGI_FORMAT_R32_FLOAT);
 	}
 
+	RenderClouds(Context, false);
+
 	//Linear Z
 	{
 		ScopedTimer LinearZScope(L"Linear Z", Context);
@@ -915,6 +953,8 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 
 				}
 
+				RenderClouds(Context, IsMSAA);
+
 				//Transparent Pass
 				{
 					D3D12_CPU_DESCRIPTOR_HANDLE FSRMask_UAV[] =
@@ -1157,6 +1197,8 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 				mPRTManager.DebugVisual(Context);
 				Lighting::RenderAreaLightMesh(Context);
 			}
+
+			RenderClouds(Context, false);
 
 			//Transparent Pass
 			{

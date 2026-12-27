@@ -26,13 +26,13 @@
 
 namespace GlareEngine
 {
-	extern DXGI_FORMAT				DefaultHDRColorFormat;			//DXGI_FORMAT_R11G11B10_FLOAT
+	extern DXGI_FORMAT				DefaultHDRColorFormat;			// Selected after typed UAV capability checks
 
 	extern DepthBuffer				g_SceneDepthBuffer;				// D32_FLOAT_S8_UINT
 
-	extern ColorBuffer				g_SceneColorBuffer;				// R11G11B10_FLOAT
+	extern ColorBuffer				g_SceneColorBuffer;				// Scene HDR format
 
-	extern ColorBuffer				g_SceneFullScreenBuffer;		//use for FSR Upscale R11G11B10_FLOAT
+	extern ColorBuffer				g_SceneFullScreenBuffer;		// HDR upscaler output
 
 	extern ColorBuffer				g_TransparentMaskBuffer;		// R8_UNORM
 

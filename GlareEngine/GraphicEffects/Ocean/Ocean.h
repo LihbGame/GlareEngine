@@ -4,10 +4,12 @@
 #include "Graphics/ColorBuffer.h"
 #include "Misc/ConstantBuffer.h"
 
+class VolumetricClouds;
+
 class Ocean
 {
 public:
-	void Render(GlareEngine::GraphicsContext& context, const MainConstants& view, bool sky, bool wireframe);
+	void Render(GlareEngine::GraphicsContext& context, const MainConstants& view, bool sky, bool wireframe, VolumetricClouds& clouds);
 	void DrawUI();
 	float MinimumEyeHeight() const;
 
