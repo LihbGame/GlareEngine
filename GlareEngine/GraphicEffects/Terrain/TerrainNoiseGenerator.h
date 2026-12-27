@@ -28,6 +28,7 @@ public:
 
     void SetSeed(UINT Seed) { mSeed = Seed; }
     void SetHeightScale(float Scale) { mHeightScale = Scale; }
+    void SetLandform(const TerrainLandformSettings& Settings) { mNoiseCBData.Landform = Settings; }
     void SetNoiseLayers(const TerrainNoiseLayerSettings* Layers, UINT Count);
     void SetMaterialMaskParams(
         float SnowHeight,

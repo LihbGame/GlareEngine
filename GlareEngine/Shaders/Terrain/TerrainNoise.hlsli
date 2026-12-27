@@ -547,37 +547,69 @@ float EvaluateNoiseStack(uint startLayer, uint layerCount, float2 worldXZ)
     return EvaluateNoiseStackWithGradient(startLayer, layerCount, worldXZ).x;
 }
 
-float3 ComputeTerrainRawHeightWithDerivatives(
-    float2 worldXZ,
-    float heightScale)
+// Return the rolling valley elevation and the mountain profile in normalized units.
+float2 TerrainLandformProfile(float2 worldXZ)
+{
+    float2 local = TerrainRotate(worldXZ, gRangeAngle) / max(gRangeScale, 1.0);
+    float2 seed = TerrainRandom22(int2(gNoiseSeed, 484)) * 64.0;
+    float2 p = float2(local.x, local.y / max(gRangeAspect, 0.1)) + seed;
+
+    // Warp the whole range before shaping its crest and secondary spurs.
+    float2 warp = float2(
+        TerrainGradientNoise(p * 2.23 + float2(1.3, 2.1)),
+        TerrainGradientNoise(p * 2.23 + float2(5.2, 1.3)));
+    p += gLandformWarp * warp;
+    float range = abs(TerrainGradientNoised(p).x);
+    float spurs = abs(TerrainGradientNoise(TerrainRotate(p, 0.53) * 2.7 + float2(8.7, 3.1)));
+    range *= 1.14 - 0.40 * spurs;
+
+    // Rounded cross-section: zero slope at the valley axis, no flat cutoff.
+    // Normalize at range = 1 so widening valleys preserves the main crest height.
+    float width = 0.04 + 1.6 * saturate(gValleyWidth);
+    float t = range * range / (sqrt(range * range + width * width) + width);
+    t *= sqrt(1.0 + width * width) + width;
+    float profile = pow(1.32 * t / (1.0 + 0.32 * t), max(gPeakExponent, 0.6));
+
+    // Keep the valley's broad undulations independent of range elongation and rock detail.
+    float2 q = local * 1.55 + seed.yx;
+    float rolling = 0.62 * TerrainGradientNoise(q)
+                  + 0.27 * TerrainGradientNoise(TerrainRotate(q, 0.71) * 2.6 + float2(3.1, 7.3))
+                  + 0.11 * TerrainGradientNoise(q * 6.2 + float2(5.7, 2.3));
+    float valley = gValleyFloor + gValleyRelief * rolling * (1.0 - smoothstep(0.0, 0.6, profile));
+    return float2(valley, profile);
+}
+
+float ComputeTerrainHeight(float2 worldXZ, float heightScale)
 {
     uint baseCount = (uint)clamp(gNoiseLayerCounts.x, 0, 4);
     uint detailCount = (uint)clamp(gNoiseLayerCounts.y, 0, 4);
 
-    float3 baseResult = EvaluateNoiseStackWithGradient(0, baseCount, worldXZ);
-    float3 detailResult = EvaluateNoiseStackWithGradient(4, detailCount, worldXZ);
-    float3 result = (baseResult + detailResult) * heightScale;
-    result.x = clamp(result.x, -heightScale, heightScale);
-    return result;
-}
+    float2 landform = 0.0;
+    if (gLandformEnabled != 0)
+    {
+        landform = TerrainLandformProfile(worldXZ);
+    }
 
-float ComputeTerrainRawHeight(float2 worldXZ, float heightScale)
-{
-    uint baseCount = (uint)clamp(gNoiseLayerCounts.x, 0, 4);
-    uint detailCount = (uint)clamp(gNoiseLayerCounts.y, 0, 4);
+    float height = landform.x + gMountainHeight * landform.y;
+    float baseValue = 0.0;
+    float detailValue = 0.0;
+    if (gLandformEnabled == 0 || gBaseStrength > 0.0)
+        baseValue = EvaluateNoiseStack(0, baseCount, worldXZ);
+    if (gLandformEnabled == 0 || gDetailStrength > 0.0)
+        detailValue = EvaluateNoiseStack(4, detailCount, worldXZ);
+    if (gLandformEnabled == 0)
+        return clamp((baseValue + detailValue) * heightScale, -heightScale, heightScale);
 
-    float baseValue = EvaluateNoiseStack(0, baseCount, worldXZ);
-    float detailValue = EvaluateNoiseStack(4, detailCount, worldXZ);
-    float height = (baseValue + detailValue) * heightScale;
+    // Broad ridges reach farther into the foothills than fine rock detail.
+    float shoulder = saturate(landform.y);
+    float baseMask = shoulder * (2.0 - shoulder);
+    float detailMask = smoothstep(0.0, 0.50, shoulder);
+    height += baseMask * gBaseStrength * baseValue + detailMask * gDetailStrength * detailValue;
 
-    return clamp(height, -heightScale, heightScale);
-}
-
-float ComputeTerrainHeight(
-    float2 worldXZ,
-    float heightScale)
-{
-    return ComputeTerrainRawHeight(worldXZ, heightScale);
+    // Compress extreme peaks smoothly into the heightmap's representable range.
+    float excess = max(abs(height) - 0.85, 0.0);
+    float magnitude = min(abs(height), 0.85) + 0.15 * excess / (0.15 + excess);
+    return sign(height) * magnitude * heightScale;
 }
 
 float3 ComputeTerrainHeightWithDerivatives(

@@ -28,6 +28,7 @@ public:
     void DrawShadow(GraphicsContext& Context, GraphicsPSO* SpecificShadowPSO = nullptr) override;
     void DrawDepthOnly(GraphicsContext& Context);
     void DrawUI() override;
+    void ApplyLandformPreset(TerrainLandformPreset preset);
 
     float GetHeight(float x, float z) const;
 
@@ -50,7 +51,9 @@ private:
     bool HasCullingDebugTexture() const { return mCullingDebugTextureValid && mCullingDebugTextureResource != nullptr && mCullingDebugSRV.ptr != D3D12_GPU_VIRTUAL_ADDRESS_UNKNOWN; }
     void ComputeSkirtFlags(const ClipmapTile* tile);
     void ComputeSkirtFlagsFor(const ClipmapTile* tile, ProceduralTerrainConstants& outConstants);
-    void InitializeNoiseLayerPresets();
+    void InitializeLegacyLayers();
+    void DrawLandformUI();
+    uint64_t ComputeLandformStateHash() const;
     uint64_t ComputeNoiseLayerStateHash() const;
 
     // Subsystems
@@ -97,6 +100,9 @@ private:
     UINT mVertexStride = 0;
 
     // ImGui parameters
+    TerrainLandformPreset mPreset;
+    TerrainLandformSettings mLandform;
+    uint64_t mPresetStateHash = 0;
     float mHeightScaleUI = 500.0f;
     float mDetailDisplacementScaleUI = 0.0f;
     float mSnowHeightUI = 150.0f;

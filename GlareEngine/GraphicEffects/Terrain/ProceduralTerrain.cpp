@@ -41,6 +41,11 @@ namespace
     const char* const kCombineOpLabels[] = { "Add", "Multiply", "Subtract", "Min", "Max", "Blend" };
     const char* const kPlacementLabels[] = { "World", "Rotated", "Mirrored" };
     const char* const kVoronoiModeLabels[] = { "F1 Distance", "Distance To Edge" };
+    const char* const kLandformNames[] =
+    {
+        "Alpine Valley", "Glacial Valley", "Rugged Ranges", "Rolling Foothills", "Legacy Noise"
+    };
+    static_assert(IM_ARRAYSIZE(kLandformNames) == static_cast<int>(TerrainLandformPreset::Count));
 
     void HashBytes(uint64_t& hash, const void* data, size_t size)
     {
@@ -191,8 +196,8 @@ ProceduralTerrain::ProceduralTerrain(
     SetShadowRenderFlag(true);
 
     // Initialize UI parameters from init info so first frame uses correct values
-    mHeightScaleUI = Info.HeightScale;
-    InitializeNoiseLayerPresets();
+    ApplyLandformPreset(Info.Preset);
+    mConstants.HeightScale = mHeightScaleUI;
 
     // Create clipmap manager
     mClipmap = make_unique<TerrainClipmap>(
@@ -282,18 +287,102 @@ ProceduralTerrain::~ProceduralTerrain()
     }
 }
 
-void ProceduralTerrain::InitializeNoiseLayerPresets()
+void ProceduralTerrain::ApplyLandformPreset(TerrainLandformPreset preset)
 {
-    for (UINT i = 0; i < kTerrainNoiseMaxLayers; ++i)
+    mHeightScaleUI = mInitInfo.HeightScale;
+    mLandform = {};
+    for (auto& layer : mNoiseLayersUI)
     {
-        mNoiseLayersUI[i] = TerrainNoiseLayerSettings();
-        mNoiseLayersUI[i].Enabled = false;
-        mNoiseLayersUI[i].Octaves = 4;
-        mNoiseLayersUI[i].Lacunarity = 2.0f;
-        mNoiseLayersUI[i].Gain = 0.5f;
-        mNoiseLayersUI[i].Scale = { 1.0f, 1.0f };
+        layer = {};
     }
 
+    if (preset == TerrainLandformPreset::Legacy)
+    {
+        mLandform.Enabled = 0;
+        mSnowHeightUI = 150.0f;
+        InitializeLegacyLayers();
+    }
+    else
+    {
+        // The range profile supplies the silhouette. These layers break up its slopes.
+        auto& ridges = mNoiseLayersUI[0];
+        ridges.Enabled = true;
+        ridges.NoiseType = TerrainNoise_Ridged;
+        ridges.Frequency = 0.00125f;
+        ridges.Amplitude = 0.24f;
+        ridges.Octaves = 5;
+        ridges.Gain = 0.46f;
+        ridges.WarpMode = TerrainWarp_Fixed;
+        ridges.WarpAmplitude = 85.0f;
+        ridges.WarpFrequency = 0.0018f;
+
+        auto& rock = mNoiseLayersUI[kTerrainNoiseMaxBaseLayers];
+        rock.Enabled = true;
+        rock.Frequency = 0.008f;
+        rock.Amplitude = 0.025f;
+        rock.Gain = 0.44f;
+
+        auto& scree = mNoiseLayersUI[kTerrainNoiseMaxBaseLayers + 1];
+        scree.Enabled = true;
+        scree.NoiseType = TerrainNoise_Ridged;
+        scree.Frequency = 0.028f;
+        scree.Amplitude = 0.005f;
+        scree.Octaves = 3;
+        scree.Gain = 0.4f;
+
+        float snowLine = 0.52f;
+        switch (preset)
+        {
+        case TerrainLandformPreset::GlacialValley:
+            mLandform.RangeScale = 2700.0f;
+            mLandform.RangeAspect = 3.2f;
+            mLandform.RangeAngle = 0.22f;
+            mLandform.Warp = 0.12f;
+            mLandform.ValleyWidth = 0.34f;
+            mLandform.ValleyRelief = 0.045f;
+            mLandform.PeakExponent = 1.55f;
+            mLandform.BaseStrength = 0.70f;
+            mLandform.DetailStrength = 0.65f;
+            snowLine = 0.43f;
+            break;
+        case TerrainLandformPreset::RuggedRanges:
+            mLandform.RangeScale = 1650.0f;
+            mLandform.RangeAspect = 2.6f;
+            mLandform.RangeAngle = -0.42f;
+            mLandform.Warp = 0.28f;
+            mLandform.ValleyWidth = 0.07f;
+            mLandform.ValleyRelief = 0.055f;
+            mLandform.PeakExponent = 1.75f;
+            mLandform.DetailStrength = 1.25f;
+            ridges.Frequency = 0.0022f;
+            ridges.Gain = 0.49f;
+            break;
+        case TerrainLandformPreset::RollingFoothills:
+            mLandform.RangeScale = 1150.0f;
+            mLandform.RangeAspect = 1.2f;
+            mLandform.Warp = 0.14f;
+            mLandform.ValleyWidth = 0.09f;
+            mLandform.ValleyRelief = 0.035f;
+            mLandform.PeakExponent = 1.1f;
+            mLandform.MountainHeight = 0.28f;
+            mLandform.BaseStrength = 0.32f;
+            mLandform.DetailStrength = 0.28f;
+            ridges.NoiseType = TerrainNoise_Perlin;
+            ridges.Octaves = 3;
+            scree.Enabled = false;
+            break;
+        default:
+            preset = TerrainLandformPreset::AlpineValley;
+            break;
+        }
+        mSnowHeightUI = std::clamp(mHeightScaleUI * snowLine, 50.0f, 3000.0f);
+    }
+    mPreset = preset;
+    mPresetStateHash = ComputeLandformStateHash();
+}
+
+void ProceduralTerrain::InitializeLegacyLayers()
+{
     TerrainNoiseLayerSettings& base0 = mNoiseLayersUI[0];
     base0.Enabled = true;
     base0.NoiseType = TerrainNoise_Ridged;
@@ -350,17 +439,13 @@ void ProceduralTerrain::InitializeNoiseLayerPresets()
     detail1.VoronoiMode = 1;
 }
 
-uint64_t ProceduralTerrain::ComputeNoiseLayerStateHash() const
+uint64_t ProceduralTerrain::ComputeLandformStateHash() const
 {
     uint64_t hash = kFnvOffset;
+    // The GPU layout is tightly packed with no uninitialized padding.
+    HashBytes(hash, &mLandform, sizeof(mLandform));
     HashFloat(hash, mHeightScaleUI);
     HashFloat(hash, mSnowHeightUI);
-    HashFloat(hash, mSnowCoverageUI);
-    HashFloat(hash, mStoneSlopeUI);
-    HashFloat(hash, mGrassCoverageUI);
-    HashFloat(hash, mGrassPatchinessUI);
-    HashFloat(hash, mGrassMaxSlopeUI);
-    HashFloat(hash, mGrassMoistureBiasUI);
 
     for (UINT i = 0; i < kTerrainNoiseMaxLayers; ++i)
     {
@@ -387,6 +472,18 @@ uint64_t ProceduralTerrain::ComputeNoiseLayerStateHash() const
         HashFloat(hash, layer.Scale.y);
     }
 
+    return hash;
+}
+
+uint64_t ProceduralTerrain::ComputeNoiseLayerStateHash() const
+{
+    uint64_t hash = ComputeLandformStateHash();
+    HashFloat(hash, mSnowCoverageUI);
+    HashFloat(hash, mStoneSlopeUI);
+    HashFloat(hash, mGrassCoverageUI);
+    HashFloat(hash, mGrassPatchinessUI);
+    HashFloat(hash, mGrassMaxSlopeUI);
+    HashFloat(hash, mGrassMoistureBiasUI);
     return hash;
 }
 
@@ -592,6 +689,7 @@ void ProceduralTerrain::Update(float dt, GraphicsContext* Context)
     if (mNoiseGen)
     {
         mNoiseGen->SetHeightScale(mHeightScaleUI);
+        mNoiseGen->SetLandform(mLandform);
         mNoiseGen->SetNoiseLayers(mNoiseLayersUI, kTerrainNoiseMaxLayers);
         mNoiseGen->SetMaterialMaskParams(
             mSnowHeightUI,
@@ -602,7 +700,6 @@ void ProceduralTerrain::Update(float dt, GraphicsContext* Context)
             mGrassMaxSlopeUI,
             mGrassMoistureBiasUI);
     }
-    mInitInfo.HeightScale = mHeightScaleUI;
 
     // Detect noise parameter changes and force full tile regeneration
     const uint64_t noiseLayerStateHash = ComputeNoiseLayerStateHash();
@@ -664,6 +761,8 @@ void ProceduralTerrain::Update(float dt, GraphicsContext* Context)
         mPendingTileCommitQueue.clear();
         if (committedAnyTile)
         {
+            // Keep decoding the visible maps with their original scale until the swap.
+            mConstants.HeightScale = mHeightScaleUI;
             RebuildCommittedRenderState();
         }
     }
@@ -717,7 +816,6 @@ void ProceduralTerrain::UpdateConstantBuffer()
     mConstants.MinTessFactor = 2.0f;
     mConstants.MaxTessFactor = mMaxTessFactorUI;
     mConstants.TessScale = mTessScaleUI;
-    mConstants.HeightScale = mHeightScaleUI;
     mConstants.TexScale = mTexScaleUI;
     mConstants.RoughnessScale = mRoughnessScaleUI;
     mConstants.StochasticSharpness = mStochasticStrengthUI;
@@ -934,7 +1032,7 @@ void ProceduralTerrain::UpdateCulling(GraphicsContext* Context)
     const bool treeSettingsChanged =
         mCullingMaxDepthUI != mPrevCullingMaxDepthUI ||
         mCullingMaxItemsPerLeafUI != mPrevCullingMaxItemsPerLeafUI ||
-        mHeightScaleUI != mPrevCullingHeightScaleUI ||
+        mConstants.HeightScale != mPrevCullingHeightScaleUI ||
         mDetailDisplacementScaleUI != mPrevCullingDetailDisplacementScaleUI ||
         mSnowDisplacementUI != mPrevCullingSnowDisplacementUI ||
         mCullingMinHeightUI != mPrevCullingMinHeightUI ||
@@ -966,16 +1064,16 @@ void ProceduralTerrain::UpdateCulling(GraphicsContext* Context)
 
             const float cellSize = mClipmap->GetCellSize(tile->LODLevel);
             const float tileWorldSize = (float)mInitInfo.TileSize * cellSize;
-            const float skirtDepth = mHeightScaleUI * 0.05f;
+            const float skirtDepth = mConstants.HeightScale * 0.05f;
             const float detailDisplacementPadding = fabsf(mDetailDisplacementScaleUI);
             const float snowBoundsPadding = (std::max)(mSnowDisplacementUI, 0.0f);
             const float displacementPadding = detailDisplacementPadding + snowBoundsPadding;
 
             const float cullMinHeight = (std::max)(
-                -mHeightScaleUI - skirtDepth - displacementPadding,
+                -mConstants.HeightScale - skirtDepth - displacementPadding,
                 (std::min)(mCullingMinHeightUI, mCullingMaxHeightUI) - mCullingHeightPaddingUI - skirtDepth - displacementPadding);
             const float cullMaxHeight = (std::min)(
-                mHeightScaleUI + displacementPadding,
+                mConstants.HeightScale + displacementPadding,
                 (std::max)(mCullingMinHeightUI, mCullingMaxHeightUI) + mCullingHeightPaddingUI + displacementPadding);
             SceneCullingBounds bounds;
             bounds.Min = {
@@ -1094,7 +1192,7 @@ void ProceduralTerrain::UpdateCulling(GraphicsContext* Context)
     mPrevDebugLODLevel = mDebugLODLevel;
     mPrevCullingMaxDepthUI = mCullingMaxDepthUI;
     mPrevCullingMaxItemsPerLeafUI = mCullingMaxItemsPerLeafUI;
-    mPrevCullingHeightScaleUI = mHeightScaleUI;
+    mPrevCullingHeightScaleUI = mConstants.HeightScale;
     mPrevCullingDetailDisplacementScaleUI = mDetailDisplacementScaleUI;
     mPrevCullingSnowDisplacementUI = mSnowDisplacementUI;
     mPrevCullingMinHeightUI = mCullingMinHeightUI;
@@ -1625,7 +1723,7 @@ void ProceduralTerrain::Draw(GraphicsContext& Context, GraphicsPSO* SpecificPSO)
 void ProceduralTerrain::ComputeSkirtFlags(const ClipmapTile* tile)
 {
     mConstants.SkirtEdgeFlags = 0;
-    mConstants.SkirtDepth = mHeightScaleUI * 0.05f;
+    mConstants.SkirtDepth = mConstants.HeightScale * 0.05f;
 
     // Only coarser tiles (LOD > 0) can have LOD boundary edges
     if (tile->LODLevel == 0)
@@ -1668,7 +1766,7 @@ void ProceduralTerrain::ComputeSkirtFlags(const ClipmapTile* tile)
 void ProceduralTerrain::ComputeSkirtFlagsFor(const ClipmapTile* tile, ProceduralTerrainConstants& outConstants)
 {
     outConstants.SkirtEdgeFlags = 0;
-    outConstants.SkirtDepth = mHeightScaleUI * 0.05f;
+    outConstants.SkirtDepth = outConstants.HeightScale * 0.05f;
 
     if (tile->LODLevel == 0)
         return;
@@ -1888,10 +1986,59 @@ void ProceduralTerrain::DrawDepthOnly(GraphicsContext& Context)
     }
 }
 
+void ProceduralTerrain::DrawLandformUI()
+{
+    const bool edited = ComputeLandformStateHash() != mPresetStateHash;
+    const char* name = kLandformNames[static_cast<int>(mPreset)];
+    if (ImGui::BeginCombo("Preset", edited ? "Custom" : name))
+    {
+        for (int i = 0; i < IM_ARRAYSIZE(kLandformNames); ++i)
+        {
+            const auto preset = static_cast<TerrainLandformPreset>(i);
+            if (ImGui::Selectable(kLandformNames[i], !edited && preset == mPreset))
+                ApplyLandformPreset(preset);
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Replaces the shape, noise layers, height scale and snow line.");
+
+    bool enabled = mLandform.Enabled != 0;
+    if (ImGui::Checkbox("Shape mountains and valleys", &enabled))
+        mLandform.Enabled = enabled ? 1 : 0;
+    if (!enabled)
+        return;
+
+    auto slider = [](const char* label, float& value, float low, float high, const char* format = "%.3f")
+    {
+        if (ImGui::SliderFloat(label, &value, low, high, format))
+            value = std::clamp(value, low, high);
+    };
+    slider("Range Scale", mLandform.RangeScale, 400.0f, 6000.0f, "%.0f m");
+    slider("Range Aspect", mLandform.RangeAspect, 1.0f, 5.0f, "%.2f");
+    ImGui::SliderAngle("Range Angle", &mLandform.RangeAngle, -180.0f, 180.0f);
+    slider("Range Warp", mLandform.Warp, 0.0f, 0.5f);
+    slider("Mountain Height", mLandform.MountainHeight, 0.0f, 1.0f);
+    slider("Peak Exponent", mLandform.PeakExponent, 0.6f, 3.5f, "%.2f");
+    slider("Valley Width", mLandform.ValleyWidth, 0.0f, 0.45f);
+    slider("Valley Floor", mLandform.ValleyFloor, -0.5f, 0.5f);
+    slider("Valley Relief", mLandform.ValleyRelief, 0.0f, 0.1f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Gentle undulations below the foothills, relative to Height Scale. Try 0.04 to 0.08.");
+    slider("Base Strength", mLandform.BaseStrength, 0.0f, 2.0f);
+    slider("Detail Strength", mLandform.DetailStrength, 0.0f, 2.0f);
+}
+
 void ProceduralTerrain::DrawUI()
 {
     if (ImGui::CollapsingHeader("Procedural Terrain", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        if (ImGui::TreeNodeEx("Landform", ImGuiTreeNodeFlags_DefaultOpen))
+        {
+            DrawLandformUI();
+            ImGui::TreePop();
+        }
+
         if (ImGui::TreeNode("Generation"))
         {
             ImGui::SliderFloat("Height Scale", &mHeightScaleUI, 10.0f, 3000.0f);

@@ -147,13 +147,13 @@ void main(uint3 DTid : SV_DispatchThreadID)
     float2 tileUV = (float2)DTid.xy / max((float)(gNoiseHeightmapSize - 1), 1.0);
     float2 worldXZ = ((float2)gNoiseTileOffset + tileUV * (float)gNoiseTileSize) * gNoiseCellSize;
 
-    // Single evaluation: height + analytical gradient
+    // Central differences include the entire height profile and its layer masks.
     float3 result = ComputeTerrainHeightWithDerivatives(worldXZ, gNoiseHeightScale);
 
     float height = result.x;
     float2 gradient = result.yz;
 
-    // Surface normal from analytical gradient: N = normalize(-dh/dx, 1, -dh/dz)
+    // Surface normal in world space.
     float3 normal = normalize(float3(-gradient.x, 1.0, -gradient.y));
     float slope = 1.0 - normal.y; // 0=flat, 1=vertical
 

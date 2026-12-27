@@ -150,6 +150,20 @@ cbuffer TerrainNoiseCB : register(b0)
     int     gNoiseLODLevel;
     int     gNoisePadFooter0;
     float   gNoisePad1;
+
+    // Must match TerrainLandformSettings.
+    int     gLandformEnabled;
+    float   gRangeScale;
+    float   gRangeAspect;
+    float   gRangeAngle;
+    float   gLandformWarp;
+    float   gValleyWidth;
+    float   gValleyFloor;
+    float   gValleyRelief;
+    float   gPeakExponent;
+    float   gMountainHeight;
+    float   gBaseStrength;
+    float   gDetailStrength;
 };
 
 // --- Stochastic sampling utility ---

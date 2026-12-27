@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include "Engine/EngineUtility.h"
 #include "Math/MathHelper.h"
 #include "Engine/Vertex.h"
@@ -261,6 +262,23 @@ struct TerrainNoiseLayerSettings
     XMFLOAT2    Scale          = { 1.0f, 1.0f };
 };
 
+// Packed as three constant registers at the end of TerrainNoiseCB.
+struct TerrainLandformSettings
+{
+    int   Enabled        = 1;
+    float RangeScale     = 2500.0f;
+    float RangeAspect    = 2.3f;
+    float RangeAngle     = 0.0f; // Radians
+    float Warp           = 0.17f;
+    float ValleyWidth    = 0.16f;
+    float ValleyFloor    = 0.0f;
+    float ValleyRelief   = 0.065f;
+    float PeakExponent   = 1.35f;
+    float MountainHeight = 0.84f;
+    float BaseStrength   = 1.0f;
+    float DetailStrength = 1.0f;
+};
+
 // Procedural terrain constants for GPU generation
 __declspec(align(256)) struct ProceduralTerrainNoiseCB
 {
@@ -300,7 +318,12 @@ __declspec(align(256)) struct ProceduralTerrainNoiseCB
     int         LODLevel            = 0;
     int         PadNoiseFooter0     = 0;
     float       PadNoiseFooter1     = 0.0f;
+    TerrainLandformSettings Landform;
 };
+
+static_assert(sizeof(TerrainLandformSettings) == 48);
+static_assert(offsetof(ProceduralTerrainNoiseCB, Landform) == 768);
+static_assert(sizeof(ProceduralTerrainNoiseCB) == 1024);
 
 // Procedural terrain render constants
 __declspec(align(256)) struct ProceduralTerrainConstants
@@ -367,6 +390,16 @@ __declspec(align(256)) struct ProceduralTerrainConstants
     struct { int Index = -1; int _Pad[3] = {}; } LayerHeightIndices[5];
 };
 
+enum class TerrainLandformPreset
+{
+    AlpineValley,
+    GlacialValley,
+    RuggedRanges,
+    RollingFoothills,
+    Legacy,
+    Count
+};
+
 struct ProceduralTerrainInitInfo
 {
     UINT        ClipmapLevels       = 10;
@@ -377,6 +410,7 @@ struct ProceduralTerrainInitInfo
     UINT        Seed                = 42;
     string      LayerMapNames[5]    = { "grass","lightdirt","darkdirt","stone","snow" };
     string      LayerAssetPath;
+    TerrainLandformPreset Preset = TerrainLandformPreset::Legacy;
 };
 
 
