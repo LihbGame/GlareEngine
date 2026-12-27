@@ -30,14 +30,16 @@ float FoamWalls(float2 p, float pixelWidth)
     return 1.0 - smoothstep(0.12 - aa, 0.12 + aa, gap);
 }
 
-float Whitecaps(float2 p, float footprint, float mass, float aged)
+// Returns float2(coverage, reliefHeight). reliefHeight fades continuously to 0
+// at detail and opacity boundaries so screen-space derivatives remain artifact-free.
+float2 Whitecaps(float2 p, float footprint, float mass, float aged)
 {
     float opacity = 1.0 - exp2(-2.14 * Optics.x * mass);
     float width = footprint * Grid.w;
     float detail = 1.0 - smoothstep(0.16, 0.64, width);
     [branch]
     if (detail <= 0.0 || opacity <= 0.0)
-        return opacity;
+        return float2(opacity, 0.0);
 
     // Carry the fine pattern with the same mean drift as the foam history.
     p -= FoamDrift() * Simulation.x;
@@ -54,7 +56,8 @@ float Whitecaps(float2 p, float footprint, float mass, float aged)
     float shape = 0.32 * bend + 0.72 * streaks * (1.0 - smoothstep(0.16, 0.36, width));
     float laceDetail = 1.0 - smoothstep(0.046, 0.15, width);
     shape += (0.55 * ridges + 0.38 * lace) * laceDetail;
-    shape += (0.46 * grain + 0.52 * thread) * (1.0 - smoothstep(0.012, 0.055, width));
+    float fineDetail = 1.0 - smoothstep(0.012, 0.055, width);
+    shape += (0.46 * grain + 0.52 * thread) * fineDetail;
 
     // Windrows drain into ribbons while active breakers retain dense white cores.
     float sheet = smoothstep(0.11, 0.90, opacity + shape) * saturate(0.37 + 1.3 * opacity);
@@ -67,6 +70,12 @@ float Whitecaps(float2 p, float footprint, float mass, float aged)
     sheet *= 1.0 - 0.72 * aged * gaps * laceDetail;
     float pores = smoothstep(0.16, 0.48, -lace - 0.54 * grain - 0.40 * streaks + 0.19 * aged);
     sheet *= 1.0 - 0.79 * pores * (1.0 - smoothstep(0.016, 0.06, width));
+
+    // Fresh breaking foam piles into frothy pillows; drained aged film flattens out.
+    float thickness = saturate(0.35 + 0.65 * opacity) * (1.0 - 0.58 * aged);
+    float microRelief = 0.22 * ridges * laceDetail + 0.12 * grain * fineDetail;
+    float relief = saturate(sheet * (0.78 + microRelief)) * thickness;
+
     float resolved = (1.0 - smoothstep(0.004, 0.021, width)) * smoothstep(0.01, 0.12, sheet);
     [branch]
     if (resolved > 0.0)
@@ -78,8 +87,9 @@ float Whitecaps(float2 p, float footprint, float mass, float aged)
         float filled = saturate(0.46 + 0.37 * opacity + 0.50 * fleck + 0.19 * grain - 0.20 * aged);
         float bubbles = lerp(sheet * filled, sheet, walls * saturate(0.48 + grain + fleck));
         sheet = lerp(sheet, bubbles, resolved);
+        relief = lerp(relief, relief * (0.82 + 0.32 * walls), resolved);
     }
-    return lerp(opacity, sheet, detail);
+    return float2(lerp(opacity, sheet, detail), relief * detail);
 }
 
 #endif

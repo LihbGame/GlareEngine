@@ -66,8 +66,62 @@ float WaveVisibility(float2 p, float3 world, float distanceToEye)
                          * (1.0 - smoothstep(0.65, 0.83, Sun.y));
 }
 
+// Combine pre-integrated clear-sky hemisphere radiance with live volumetric clouds.
+float3 SkyAmbient(float cloudVisibility)
+{
+    float3 zenith = SkyZenith.rgb;
+    float3 sunward = SkySunward.rgb;
+    float3 antiSun = SkyAntiSun.rgb;
+    float3 left = SkyCross.rgb;
+    float3 right = SkyCross.rgb;
+
+    if (Simulation.z > 0.0)
+    {
+        // Stereographic hemisphere projection matching CloudEnvironmentCS.hlsl at ray.y = 0.22.
+        const float ringRadius = 0.5 * 0.97549987 / (1.0 + 0.22);
+        float2 sunDir = Sun.xz;
+        float horizLen = length(sunDir);
+        sunDir = horizLen > 1e-4 ? (sunDir / horizLen) : float2(0.0, 1.0);
+        float2 crossDir = float2(-sunDir.y, sunDir.x);
+
+        float4 cZ = CloudReflection.SampleLevel(CloudClamp, float2(0.5, 0.5), 0);
+        float4 cS = CloudReflection.SampleLevel(CloudClamp, 0.5 + sunDir * ringRadius, 0);
+        float4 cA = CloudReflection.SampleLevel(CloudClamp, 0.5 - sunDir * ringRadius, 0);
+        float4 cL = CloudReflection.SampleLevel(CloudClamp, 0.5 + crossDir * ringRadius, 0);
+        float4 cR = CloudReflection.SampleLevel(CloudClamp, 0.5 - crossDir * ringRadius, 0);
+
+        // Softly compress isolated forward-scattered cloud hotspots so ambient stays steady.
+        cZ.rgb /= 1.0 + 0.12 * max(cZ.r, max(cZ.g, cZ.b));
+        cS.rgb /= 1.0 + 0.12 * max(cS.r, max(cS.g, cS.b));
+        cA.rgb /= 1.0 + 0.12 * max(cA.r, max(cA.g, cA.b));
+        cL.rgb /= 1.0 + 0.12 * max(cL.r, max(cL.g, cL.b));
+        cR.rgb /= 1.0 + 0.12 * max(cR.r, max(cR.g, cR.b));
+
+        zenith = zenith * cZ.a + cZ.rgb;
+        sunward = sunward * cS.a + cS.rgb;
+        antiSun = antiSun * cA.a + cA.rgb;
+        left = left * cL.a + cL.rgb;
+        right = right * cR.a + cR.rgb;
+    }
+
+    float3 hemisphere = 0.34 * zenith + 0.165 * (sunward + antiSun + left + right);
+    return hemisphere * (1.65 * lerp(0.76, 1.0, cloudVisibility));
+}
+
+float SubmergedBubbleField(float2 q, float localTrailWeight)
+{
+    float cascade = Chop.SampleLevel(OceanSampler, OceanUV(q, 1), 1.0).z
+                  + 0.45 * Swell.SampleLevel(OceanSampler, OceanUV(q, 0), 1.0).z;
+    if (localTrailWeight <= 0.0)
+        return cascade;
+    float2 offset = (q - TrailCenter.xy) / TrailExtent;
+    float inBounds = 1.0 - smoothstep(0.34, 0.48, length(offset));
+    float trail = FoamTrail.SampleLevel(OceanSampler, 0.5 + offset, 0.0).x;
+    return max(cascade, localTrailWeight * inBounds * trail);
+}
+
 float3 WaterColumn(float2 p, float3 v, float3 n, float crest, float sunVisibility,
-                   float3 sunlight, float footprint)
+                   float3 sunlight, float3 skyAmbient, float footprint, float localTrailWeight)
 {
     float3 ray = refract(-v, n, 1.0 / 1.333);
     float3 sunRay = refract(-Sun.xyz, float3(0, 1, 0), 1.0 / 1.333);
@@ -79,16 +133,39 @@ float3 WaterColumn(float2 p, float3 v, float3 n, float crest, float sunVisibilit
     // Integrate direct in-scattering over a homogeneous deep column. Both legs
     // of the optical path attenuate the light before it reaches the observer.
     float viewDepth = max(0.18, -ray.y);
-    float3 loss = extinction * (1.0 + viewDepth / max(0.25, -sunRay.y));
+    float sunDepth = max(0.25, -sunRay.y);
+    float3 loss = extinction * (1.0 + viewDepth / sunDepth);
     float3 column = scatter * (1.0 - exp(-loss * 40.0)) / loss;
-    float3 water = column * (float3(0.24, 0.40, 0.59) +
+    float3 water = column * (skyAmbient +
         sunlight * (0.19 + 0.62 * sunVisibility) * (0.42 + Sun.y + 0.18 * cosine * cosine));
 
-    // Refract the view into a shallow layer of entrained bubbles below breaking waves.
-    float2 q = p + ray.xz * (0.48 / viewDepth);
-    float submerged = Chop.SampleLevel(OceanSampler, OceanUV(q, 1), 1.0).z;
-    float bubbles = saturate(Optics.x * submerged) * (1.0 - smoothstep(0.08, 0.52, footprint));
-    water += float3(0.018, 0.18, 0.19) * bubbles * exp(-extinction * (1.4 / viewDepth));
+    // Refract the view into two layers of entrained bubbles aligned with the foam trail.
+    float bubbleFade = 1.0 - smoothstep(0.08, 0.62, footprint);
+    [branch]
+    if (bubbleFade > 0.0 && Optics.x > 0.0)
+    {
+        float2 qShallow = p + ray.xz * (0.38 / viewDepth);
+        float2 qDeep = p + ray.xz * (1.15 / viewDepth);
+        float shallowMask = SubmergedBubbleField(qShallow, localTrailWeight);
+        float deepMask = SubmergedBubbleField(qDeep, localTrailWeight);
+
+        float fineMask = 1.0 - smoothstep(0.04, 0.24, footprint);
+        float2 drift = FoamDrift() * Simulation.x;
+        float2 bCoord = (qShallow - drift) * Grid.w;
+        float2 warp = float2(OceanNoise(bCoord * 0.9), -OceanNoise(bCoord * 1.1));
+        float shallowNoise = lerp(1.0, 0.62 + 0.65 * OceanNoise(bCoord * 2.4 + warp), fineMask);
+        float deepNoise = lerp(1.0, 0.70 + 0.50 * OceanNoise((qDeep - drift * 0.7) * (Grid.w * 1.15)), fineMask);
+
+        float shallowBubbles = saturate(Optics.x * shallowMask * shallowNoise) * bubbleFade;
+        float deepBubbles = saturate(Optics.x * deepMask * deepNoise) * bubbleFade;
+
+        float3 bubbleLight = skyAmbient * 0.55 + sunlight * (0.28 + 0.72 * sunVisibility);
+        float pathFactor = 1.0 / viewDepth + 0.65 / sunDepth;
+        float3 shallowTint = exp(-extinction * (0.48 * pathFactor));
+        float3 deepTint = exp(-extinction * (1.35 * pathFactor));
+        water += bubbleLight * float3(0.035, 0.165, 0.195) * (shallowBubbles * shallowTint * 0.85
+                                                            + deepBubbles * deepTint * 0.60);
+    }
 
     // The narrow rim of a steep crest has a much shorter path to sunlight.
     float thickness = lerp(15.0, 0.72, crest) / max(0.35, viewDepth);
@@ -134,17 +211,40 @@ float4 main(OceanVertex input) : SV_Target
     // becomes subpixel. Its two channels must be filtered with the same weights.
     float2 trailOffset = (p - TrailCenter.xy) / TrailExtent;
     float2 trail = FoamTrail.Sample(OceanSampler, 0.5 + trailOffset);
-    float local = 1.0 - smoothstep(0.34, 0.48, length(trailOffset));
-    local *= 1.0 - smoothstep(1.5, 4.0, footprint / OceanTrailSpacing);
+    float trailFootprintFade = 1.0 - smoothstep(1.5, 4.0, footprint / OceanTrailSpacing);
+    float local = (1.0 - smoothstep(0.34, 0.48, length(trailOffset))) * trailFootprintFade;
     float age = trail.y / max(trail.x, 1e-4);
     float residual = local * trail.x;
     float fresh = BreakingFoam(compression) * (0.48 + 0.72 * crest);
     // The same breaker can feed both histories. Count its coverage only once.
     float mass = max(coverage, residual) + fresh;
     float aged = smoothstep(0.15, 1.8, age) * residual / max(mass, 1e-4);
-    float foam = Whitecaps(p, footprint, mass, aged);
+    float2 whitecap = Whitecaps(p, footprint, mass, aged);
+    float foam = whitecap.x;
+    float foamHeight = whitecap.y;
     float3 n = normalize(float3(-slope.x, 1.0, -slope.y));
     float3 bulkNormal = normalize(float3(-macroSlope.x, 1.0, -macroSlope.y));
+
+    // Derive micro-normals from the continuous foam relief field before any branching.
+    float3 dpdx = ddx_fine(input.world);
+    float3 dpdy = ddy_fine(input.world);
+    float dhdx = ddx_fine(foamHeight);
+    float dhdy = ddy_fine(foamHeight);
+    float3 r1 = cross(dpdy, n);
+    float3 r2 = cross(n, dpdx);
+    float det = dot(dpdx, r1);
+    float3 foamNormal = n;
+    if (abs(det) > 1e-6 && foamHeight > 1e-4)
+    {
+        float3 surfGrad = (sign(det) * (dhdx * r1 + dhdy * r2)) / abs(det);
+        float bumpWeight = (0.045 / max(Grid.w, 0.5)) * smoothstep(0.06, 0.28, dot(n, v))
+                         * (1.0 - smoothstep(0.06, 0.24, footprint * Grid.w));
+        float3 grad = surfGrad * bumpWeight;
+        float gradLen = length(grad);
+        grad *= min(1.0, 0.72 / max(gradLen, 1e-5));
+        foamNormal = normalize(n - grad);
+    }
+
     float variance = dot(ddx_fine(n), ddx_fine(n)) + dot(ddy_fine(n), ddy_fine(n));
     float roughness = 0.022 + 0.071 * (1.0 - dot(resolved, float3(0.25, 0.35, 0.4)));
     float alpha = sqrt(roughness * roughness + min(0.015, variance * 0.095));
@@ -158,7 +258,8 @@ float4 main(OceanVertex input) : SV_Target
         cloudVisibility = lerp(shadow, 1.0, fade);
     }
     float3 sunlight = SunTint(Sun) * Sun.w * cloudVisibility;
-    float3 water = WaterColumn(p, v, n, crest, visibility, sunlight, footprint);
+    float3 skyAmbient = SkyAmbient(cloudVisibility);
+    float3 water = WaterColumn(p, v, n, crest, visibility, sunlight, skyAmbient, footprint, trailFootprintFade);
 
     float3 r = reflect(-v, n);
     float3 sky = SkyRadiance(r, true, Sun, Eye.y) * Optics.w;
@@ -173,9 +274,29 @@ float4 main(OceanVertex input) : SV_Target
     float glint = SunGlitter(n, v, alpha) * visibility;
     float3 radiance = lerp(water, reflection, fresnel) + sunlight * min(glint * 0.145, 16.0);
 
-    float wrap = saturate(0.31 + 0.69 * dot(normalize(lerp(bulkNormal, n, 0.42)), Sun.xyz));
-    float3 foamColor = float3(0.24, 0.34, 0.46) + sunlight * visibility * (0.13 + 0.76 * wrap);
-    foamColor *= lerp(1.0, float3(0.65, 0.78, 0.84), aged);
+    // Subtle contact darkening beneath foam skirts grounds thick whitecaps on the water.
+    float foamRimAO = 1.0 - 0.22 * smoothstep(0.03, 0.45, foam) * (1.0 - 0.40 * aged);
+    radiance *= foamRimAO;
+
+    float3 foamShadeNormal = normalize(lerp(bulkNormal, foamNormal, 0.65));
+    float nlFoam = dot(foamShadeNormal, Sun.xyz);
+    float wrap = saturate((nlFoam + 0.36) / 1.36);
+    float foamDetailFade = 1.0 - smoothstep(0.16, 0.64, footprint * Grid.w);
+    float foamReliefRatio = saturate(foamHeight / max(foam * (1.0 - 0.58 * aged), 1e-3));
+    float foamAO = lerp(1.0, lerp(0.76, 1.0, saturate(0.25 + 0.75 * foamReliefRatio)), foamDetailFade);
+    float hemi = 0.68 + 0.32 * saturate(foamShadeNormal.y);
+    float3 foamAmbient = skyAmbient * (0.86 * hemi * foamAO);
+    float viewSun = saturate(dot(-v, Sun.xyz));
+    float foamBacklit = crest * (0.20 + 0.80 * viewSun * viewSun) * saturate(0.55 - nlFoam) * (1.0 - 0.55 * aged);
+    float3 foamColor = foamAmbient
+        + sunlight * visibility * (0.12 + 0.78 * wrap) * lerp(0.84, 1.0, foamAO)
+        + sunlight * float3(0.16, 0.34, 0.36) * foamBacklit * Waves.w;
+    foamColor *= lerp(1.0, float3(0.68, 0.80, 0.86), aged);
+    float foamRoughness = lerp(0.24, 0.42, aged);
+    float foamGlint = SunGlitter(foamShadeNormal, v, foamRoughness) * visibility;
+    float wetFresnel = WaterFresnel(dot(foamShadeNormal, v)) * (1.0 - 0.50 * aged);
+    foamColor += reflection * (wetFresnel * 0.16) + sunlight * min(foamGlint * 0.055, 2.5);
+
     radiance = lerp(radiance, foamColor, foam);
     float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
     return float4(lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz), Sun) * Optics.w, haze), 1.0);

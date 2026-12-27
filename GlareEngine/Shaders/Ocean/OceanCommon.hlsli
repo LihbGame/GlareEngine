@@ -15,6 +15,10 @@ cbuffer OceanConstants : register(b0)
     float4 Optics;      // foam, ripples, haze, sky visibility
     float4 Grid;        // sectors, rings, radius, foam frequency
     float4 TrailCenter; // current and previous centers in material coordinates
+    float4 SkyZenith;   // pre-integrated clear-sky hemisphere radiance samples
+    float4 SkySunward;
+    float4 SkyAntiSun;
+    float4 SkyCross;
 };
 
 static const float TrailExtent = OceanTrailResolution * OceanTrailSpacing;

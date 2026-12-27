@@ -21,6 +21,61 @@ namespace
 	constexpr uint32_t Sectors = 1024;
 	constexpr uint32_t Rings = 768;
 	constexpr uint32_t Resolution = OceanResolution;
+	constexpr float SkyRingY = 0.22f;
+	constexpr float SkyRingCos = 0.97549987f;
+
+	// Match CloudAtmosphere.hlsli so diffuse ambient stays locked to the sky dome.
+	XMFLOAT4 IntegrateClearSky(float rayY, float mu, float eyeKm, const XMFLOAT4& sun)
+	{
+		constexpr float RayleighBeta[3] = { 0.005802f, 0.013558f, 0.033100f };
+		constexpr float AerosolScale = 0.42f;
+		constexpr float MieBeta = 0.003996f * AerosolScale;
+		constexpr float MieExtinction = MieBeta + 0.000444f * AerosolScale;
+		constexpr float ScaleHeight[2] = { 8.0f, 1.2f };
+		constexpr float EarthKm = 6360.0f;
+		constexpr float DiffuseFill[3] = { 0.004f, 0.010f, 0.027f };
+
+		const float y = (std::max)(rayY, 0.0f);
+		const float b = (EarthKm + eyeKm) * y;
+		const float c = (std::max)(0.0f, (60.0f - eyeKm) * (2.0f * EarthKm + 60.0f + eyeKm));
+		const float span = (std::min)(1000.0f, c / (std::max)(0.001f, sqrtf(b * b + c) + b));
+		constexpr float g = 0.78f;
+		const float d = (std::max)(0.001f, 1.0f + g * g - 2.0f * g * mu);
+		const float phaseR = 0.0596831f * (1.0f + mu * mu);
+		const float phaseM = phaseR * (2.0f * (1.0f - g * g) / (2.0f + g * g)) / (d * sqrtf(d));
+
+		float radiance[3] = { 0.0f, 0.0f, 0.0f };
+		float transmittance[3] = { 1.0f, 1.0f, 1.0f };
+		float last = 0.0f;
+		constexpr int Steps = 12;
+		for (int i = 0; i < Steps; ++i)
+		{
+			const float u = static_cast<float>(i + 1) / Steps;
+			const float end = span * u * u;
+			const float t = 0.5f * (last + end);
+			const float h = (std::max)(0.0f, eyeKm + t * (rayY + t * (1.0f - y * y) / (2.0f * EarthKm)));
+			const float densityR = expf(-h / ScaleHeight[0]);
+			const float densityM = expf(-h / ScaleHeight[1]);
+			const float localSunY = (std::max)(0.0f, sun.y + t * (mu - y * sun.y) / EarthKm);
+			const float colR = densityR * ScaleHeight[0] / sqrtf(localSunY * localSunY + 0.63662f * ScaleHeight[0] / EarthKm);
+			const float colM = densityM * ScaleHeight[1] / sqrtf(localSunY * localSunY + 0.63662f * ScaleHeight[1] / EarthKm);
+			const float stepLen = end - last;
+			for (int k = 0; k < 3; ++k)
+			{
+				const float sunLight = expf(-RayleighBeta[k] * colR - MieExtinction * colM);
+				const float rayleigh = RayleighBeta[k] * densityR;
+				const float extinction = rayleigh + MieExtinction * densityM;
+				const float scatter = rayleigh * phaseR + MieBeta * densityM * phaseM;
+				const float segment = expf(-extinction * stepLen);
+				float source = sunLight * scatter / (std::max)(extinction, 1e-8f) * sun.w;
+				source += DiffuseFill[k] * (0.28f + 0.72f * sun.w);
+				radiance[k] += transmittance[k] * (1.0f - segment) * source;
+				transmittance[k] *= segment;
+			}
+			last = end;
+		}
+		return { radiance[0] * 10.5f, radiance[1] * 10.5f, radiance[2] * 10.5f, 0.0f };
+	}
 
 	// Keep this layout in sync with OceanCommon.hlsli.
 	struct alignas(16) OceanConstants
@@ -31,8 +86,9 @@ namespace
 		XMFLOAT4 sun, optics;
 		XMFLOAT4 grid{ Sectors, Rings, 18000, 0 };
 		XMFLOAT4 trailCenter;
+		XMFLOAT4 skyZenith, skySunward, skyAntiSun, skyCross;
 	};
-	static_assert(sizeof(OceanConstants) == 272);
+	static_assert(sizeof(OceanConstants) == 336);
 }
 
 void Ocean::Initialize()
@@ -156,6 +212,13 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 		mTrailCenter.y = std::round(cb.eye.z / OceanTrailSpacing) * OceanTrailSpacing;
 	}
 	cb.trailCenter = { mTrailCenter.x, mTrailCenter.y, previousCenter.x, previousCenter.y };
+
+	const float eyeKm = (std::max)(0.0f, cb.eye.y * 0.001f);
+	const float sunHoriz = sqrtf((std::max)(0.0f, 1.0f - cb.sun.y * cb.sun.y));
+	cb.skyZenith = IntegrateClearSky(1.0f, cb.sun.y, eyeKm, cb.sun);
+	cb.skySunward = IntegrateClearSky(SkyRingY, SkyRingY * cb.sun.y + SkyRingCos * sunHoriz, eyeKm, cb.sun);
+	cb.skyAntiSun = IntegrateClearSky(SkyRingY, SkyRingY * cb.sun.y - SkyRingCos * sunHoriz, eyeKm, cb.sun);
+	cb.skyCross = IntegrateClearSky(SkyRingY, SkyRingY * cb.sun.y, eyeKm, cb.sun);
 
 	auto& compute = context.GetComputeContext();
 	D3D12_CPU_DESCRIPTOR_HANDLE textures[9];
