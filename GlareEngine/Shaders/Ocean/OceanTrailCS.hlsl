@@ -17,8 +17,8 @@ float2 Transport(float2 uv, float dt)
                      + PreviousTrail.SampleLevel(TrailSampler, uv, 0, int2(1, 0))
                      + PreviousTrail.SampleLevel(TrailSampler, uv, 0, int2(0, -1))
                      + PreviousTrail.SampleLevel(TrailSampler, uv, 0, int2(0, 1));
-    // Bound the explicit diffusion step even if the simulation step increases.
-    float mixWeight = min(0.24, 0.012 * dt / (OceanTrailSpacing * OceanTrailSpacing));
+    // Bound the explicit diffusion step while preserving crisp near-surface foam edges.
+    float mixWeight = min(0.20, 0.0042 * dt / (OceanTrailSpacing * OceanTrailSpacing));
     return center + mixWeight * (neighbors - 4.0 * center);
 }
 
@@ -35,7 +35,7 @@ void main(uint3 tid : SV_DispatchThreadID)
     float2 p = TrailCenter.xy + (uv - 0.5) * TrailExtent;
     float4 swell = Swell.SampleLevel(WaveSampler, OceanUV(p, 0), 0);
     float4 chop = Chop.SampleLevel(WaveSampler, OceanUV(p, 1), 0);
-    float ripple = Ripples.SampleLevel(WaveSampler, OceanUV(p, 2), 1).w;
+    float ripple = Ripples.SampleLevel(WaveSampler, OceanUV(p, 2), 0).w;
     float source = BreakingFoam(swell.w + chop.w + ripple);
 
     float2 history = 0.0;
@@ -50,12 +50,13 @@ void main(uint3 tid : SV_DispatchThreadID)
     }
 
     float age = history.y / max(history.x, 1e-5);
-    float decay = Waves.z * lerp(0.52, 1.25, smoothstep(0.35, 2.8, age));
+    // Keep active breaking crests densely packed while draining older wakes swiftly and cleanly.
+    float decay = Waves.z * lerp(0.78, 2.25, smoothstep(0.15, 1.15, age));
     history *= exp(-decay * dt);
     history.y += dt * history.x;
 
-    // Fresh air replaces a fraction of the mixture with zero-age bubbles.
-    float turnover = 1.0 - exp(-5.0 * source * source * dt);
+    // Strong fresh air entrainment concentrates foam heavily right along breaking wave lips.
+    float turnover = 1.0 - exp(-8.5 * source * source * dt);
     float2 foam = lerp(history, float2(1.0, 0.0), turnover);
     Trail[tid.xy] = foam.x > 0.0001 ? foam : 0.0;
 }

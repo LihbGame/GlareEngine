@@ -182,8 +182,8 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mReflection.GetUAV(), mShadow.GetUAV() };
 		compute.SetDynamicDescriptors(2, 0, 2, outputs);
 		compute.Dispatch2D(EnvironmentSize, EnvironmentSize, 8, 8);
-		compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		compute.PIXEndEvent();
 	}
 

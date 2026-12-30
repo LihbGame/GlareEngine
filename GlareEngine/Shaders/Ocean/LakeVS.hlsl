@@ -32,7 +32,9 @@ OceanVertex main(uint id : SV_VertexID)
     }
 
     OceanVertex output;
-    output.position = mul(float4(world, 1.0), ViewProj);
+    output.curClip = mul(float4(world, 1.0), ViewProj);
+    output.prevClip = mul(float4(world, 1.0), PrevViewProj);
+    output.position = output.curClip;
     output.world = world;
     output.baseXZ = baseXZ;
     return output;

@@ -6,18 +6,31 @@ RWTexture2D<float4> Surface : register(u0);
 RWTexture2D<float4> SurfaceMip1 : register(u1);
 RWTexture2D<float4> SurfaceMip2 : register(u2);
 RWTexture2D<float4> SurfaceMip3 : register(u3);
+RWTexture2D<float4> Moments : register(u4);
+RWTexture2D<float4> MomentsMip1 : register(u5);
+RWTexture2D<float4> MomentsMip2 : register(u6);
+RWTexture2D<float4> MomentsMip3 : register(u7);
+RWTexture2D<float4> SurfaceSeed : register(u8);
+RWTexture2D<float4> MomentsSeed : register(u9);
 
-groupshared float4 Patch[64];
+groupshared float4 PatchSurf[64];
+groupshared float4 PatchMom[64];
 
 float3 ReadDisplacement(int2 p)
 {
     return Displacement[p & int(OceanResolution - 1)].xyz;
 }
 
-float4 AverageQuad(uint lane, uint stride)
+float4 AverageQuadSurf(uint lane, uint stride)
 {
-    return 0.25 * (Patch[lane] + Patch[lane + stride]
-        + Patch[lane + 8 * stride] + Patch[lane + 9 * stride]);
+    return 0.25 * (PatchSurf[lane] + PatchSurf[lane + stride]
+        + PatchSurf[lane + 8 * stride] + PatchSurf[lane + 9 * stride]);
+}
+
+float4 AverageQuadMom(uint lane, uint stride)
+{
+    return 0.25 * (PatchMom[lane] + PatchMom[lane + stride]
+        + PatchMom[lane + 8 * stride] + PatchMom[lane + 9 * stride]);
 }
 
 [numthreads(8, 8, 1)]
@@ -33,7 +46,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     // The vertical component is the horizontal displacement Jacobian.
     // Clamp its inverse near folding crests to keep the slope finite.
     float3 normal = cross(dz, dx);
-    float2 slope = -normal.xz / max(0.15, normal.y);
+    float2 slope = clamp(-normal.xz / max(0.15, normal.y), -6.0, 6.0);
     float compression = saturate(1.0 - normal.y);
     // Short waves carry less persistent foam than a plunging swell.
     float threshold = Waves.y + 0.012 * Simulation.z;
@@ -41,23 +54,36 @@ void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     if (Simulation.w == 0.0)
         foam = max(foam, PreviousSurface[p].z * exp(-Waves.z * (1.0 + 0.32 * Simulation.z) * Simulation.y));
 
-    Patch[lane] = float4(slope, foam, compression);
-    Surface[p] = Patch[lane];
+    PatchSurf[lane] = float4(slope, foam, compression);
+    PatchMom[lane] = float4(slope.x * slope.x, slope.y * slope.y, slope.x * slope.y, 0.0);
+    Surface[p] = PatchSurf[lane];
+    Moments[p] = PatchMom[lane];
 
     // Each reduction writes its own top-left sample in place.
     GroupMemoryBarrierWithGroupSync();
     if (all((p & 1) == 0))
     {
-        Patch[lane] = AverageQuad(lane, 1);
-        SurfaceMip1[p >> 1] = Patch[lane];
+        PatchSurf[lane] = AverageQuadSurf(lane, 1);
+        PatchMom[lane] = AverageQuadMom(lane, 1);
+        SurfaceMip1[p >> 1] = PatchSurf[lane];
+        MomentsMip1[p >> 1] = PatchMom[lane];
     }
     GroupMemoryBarrierWithGroupSync();
     if (all((p & 3) == 0))
     {
-        Patch[lane] = AverageQuad(lane, 2);
-        SurfaceMip2[p >> 2] = Patch[lane];
+        PatchSurf[lane] = AverageQuadSurf(lane, 2);
+        PatchMom[lane] = AverageQuadMom(lane, 2);
+        SurfaceMip2[p >> 2] = PatchSurf[lane];
+        MomentsMip2[p >> 2] = PatchMom[lane];
     }
     GroupMemoryBarrierWithGroupSync();
     if (lane == 0)
-        SurfaceMip3[p >> 3] = AverageQuad(0, 4);
+    {
+        float4 surf3 = AverageQuadSurf(0, 4);
+        float4 mom3 = AverageQuadMom(0, 4);
+        SurfaceMip3[p >> 3] = surf3;
+        MomentsMip3[p >> 3] = mom3;
+        SurfaceSeed[p >> 3] = surf3;
+        MomentsSeed[p >> 3] = mom3;
+    }
 }

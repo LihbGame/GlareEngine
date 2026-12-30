@@ -29,7 +29,8 @@ private:
 	GlareEngine::ComputePSO mRows{ L"Lake Rows" }, mColumns{ L"Lake Columns" }, mSurface{ L"Lake Surface" };
 	GlareEngine::GraphicsPSO mWater{ L"Lake Water" }, mWire{ L"Lake Wireframe" };
 	GlareEngine::TypedBuffer mIndices{ DXGI_FORMAT_R32_UINT };
-	GlareEngine::ColorBuffer mScratch, mDisplacement[3], mHistory[2][3];
+	GlareEngine::ColorBuffer mScratch, mDisplacement[3], mHistory[2][3], mMoments[3];
+	GlareEngine::ColorBuffer mSurfaceSeed, mMomentsSeed;
 	GlareEngine::ColorBuffer mSceneColorCopy;
 	DirectX::XMUINT2 mCopySize{};
 

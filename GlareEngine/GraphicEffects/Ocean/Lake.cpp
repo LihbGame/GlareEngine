@@ -80,15 +80,18 @@ namespace
 	// Keep in sync with OceanCommon.hlsli so FFT compute shaders can be shared directly.
 	struct alignas(16) LakeOceanConstants
 	{
-		XMFLOAT4X4 viewProj, invViewProj;
+		XMFLOAT4X4 viewProj, invViewProj, prevViewProj;
 		XMFLOAT4 eye, wind, waves, simulation;
 		XMFLOAT4 lengths{ 89.0f, 19.0f, 3.7f, 0.0f };
 		XMFLOAT4 sun, optics;
 		XMFLOAT4 grid{ LakeSectors, LakeRings, 12000.0f, 0.0f };
 		XMFLOAT4 trailCenter;
+		XMFLOAT4 spectrum;
+		XMFLOAT4 appearance;
+		XMFLOAT4 jitter;
 		XMFLOAT4 skyZenith, skySunward, skyAntiSun, skyCross;
 	};
-	static_assert(sizeof(LakeOceanConstants) == 336);
+	static_assert(sizeof(LakeOceanConstants) == 448);
 
 	// Keep in sync with LakeVS.hlsl and LakePS.hlsl (register b1).
 	struct alignas(16) LakeExtraConstants
@@ -112,7 +115,7 @@ void Lake::Initialize()
 		rs.Finalize(name);
 	};
 	initCompute(mFftRS, L"Lake FFT", 1, 1);
-	initCompute(mSurfaceRS, L"Lake Gradients", 2, 4);
+	initCompute(mSurfaceRS, L"Lake Gradients", 2, 10);
 
 	mRows.SetRootSignature(mFftRS);
 	mRows.SetComputeShader(g_pOceanRowsCS, sizeof(g_pOceanRowsCS));
@@ -165,12 +168,15 @@ void Lake::Initialize()
 	mIndices.Create(L"Lake radial grid", static_cast<uint32_t>(indices.size()), sizeof(uint32_t), indices.data());
 
 	mScratch.Create(L"Lake FFT scratch", LakeResolution, LakeResolution, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+	mSurfaceSeed.Create(L"Lake Surface Mip3 Seed", LakeResolution >> 3, LakeResolution >> 3, 1, DXGI_FORMAT_R16G16B16A16_FLOAT);
+	mMomentsSeed.Create(L"Lake Moments Mip3 Seed", LakeResolution >> 3, LakeResolution >> 3, 1, DXGI_FORMAT_R16G16B16A16_FLOAT);
 	for (uint32_t c = 0; c < 3; ++c)
 	{
 		const auto suffix = std::to_wstring(c);
 		mDisplacement[c].Create(L"Lake Displacement " + suffix, LakeResolution, LakeResolution, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
 		mHistory[0][c].Create(L"Lake Surface A " + suffix, LakeResolution, LakeResolution, 4, DXGI_FORMAT_R16G16B16A16_FLOAT);
 		mHistory[1][c].Create(L"Lake Surface B " + suffix, LakeResolution, LakeResolution, 4, DXGI_FORMAT_R16G16B16A16_FLOAT);
+		mMoments[c].Create(L"Lake Moments " + suffix, LakeResolution, LakeResolution, 4, DXGI_FORMAT_R16G16B16A16_FLOAT);
 	}
 }
 
@@ -212,6 +218,7 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	LakeOceanConstants cb{};
 	cb.viewProj = view.ViewProj;
 	cb.invViewProj = view.InvViewProj;
+	cb.prevViewProj = view.PreViewProjMatrix;
 	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, s.clarity };
 	cb.lengths.w = 0.0f; // Keep zero-mean water elevation so shoreline depth stays exact.
 	cb.grid.w = s.foamScale;
@@ -220,6 +227,9 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	cb.simulation = { mTime, dt, 0.0f, mReset ? 1.0f : 0.0f };
 	cb.sun = sun;
 	cb.optics = { 1.0f, s.ripples, s.haze, sky ? 1.0f : 0.0f };
+	cb.spectrum = { 8.0f, 0.25f, 0.12f, 0.35f };
+	cb.appearance = { 0.0f, 0.0f, 0.0f, 0.0f };
+	cb.jitter = { view.gCurJitterOffset.x, view.gCurJitterOffset.y, view.gPreJitterOffset.x, view.gPreJitterOffset.y };
 
 	const float eyeKm = (std::max)(0.0f, cb.eye.y * 0.001f);
 	const float sunHoriz = sqrtf((std::max)(0.0f, 1.0f - cb.sun.y * cb.sun.y));
@@ -242,6 +252,7 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 		auto& displacement = mDisplacement[c];
 		auto& history = mHistory[mFrame ^ 1][c];
 		auto& surface = mHistory[mFrame][c];
+		auto& moments = mMoments[c];
 		cb.simulation.z = static_cast<float>(c);
 
 		compute.SetRootSignature(mFftRS);
@@ -261,13 +272,20 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 		compute.TransitionResource(displacement, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 		compute.TransitionResource(history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.TransitionResource(moments, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.TransitionResource(mSurfaceSeed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.TransitionResource(mMomentsSeed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		compute.SetRootSignature(mSurfaceRS);
 		compute.SetPipelineState(mSurface);
 		compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
 		D3D12_CPU_DESCRIPTOR_HANDLE inputs[] = { displacement.GetSRV(), history.GetSRV() };
-		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { surface.GetUAV(), surface.GetUAV(1), surface.GetUAV(2), surface.GetUAV(3) };
-		compute.SetDynamicDescriptors(1, 0, 2, inputs);
-		compute.SetDynamicDescriptors(2, 0, 4, outputs);
+		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = {
+			surface.GetUAV(0), surface.GetUAV(1), surface.GetUAV(2), surface.GetUAV(3),
+			moments.GetUAV(0), moments.GetUAV(1), moments.GetUAV(2), moments.GetUAV(3),
+			mSurfaceSeed.GetUAV(), mMomentsSeed.GetUAV()
+		};
+		compute.SetDynamicDescriptors(1, 0, _countof(inputs), inputs);
+		compute.SetDynamicDescriptors(2, 0, _countof(outputs), outputs);
 		compute.Dispatch2D(LakeResolution, LakeResolution, 8, 8);
 		compute.TransitionResource(surface, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
 
