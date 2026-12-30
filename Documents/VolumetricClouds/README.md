@@ -2,6 +2,16 @@
 
 GameDemo 的 Ocean 和 Terrain 默认开启。其他光栅场景在场景对象面板中展开 **Volumetric clouds**，勾选 **Enabled**，同时保持天空可见。每个场景有自己的天气、模拟时间与历史缓冲。云层不依赖海洋网格、波谱或海洋常量。
 
+## 积云顶部
+
+| 调整前 | 调整后 |
+| --- | --- |
+| [![调整前的尖顶](BeforeCrown.jpg)](BeforeCrown.jpg) | [![相同机位下的圆顶](CumulusLow.jpg)](CumulusLow.jpg) |
+
+两图使用 Ocean 的 `cloudcam low`、Fair weather、种子 0 和暂停的风场。画面左侧近云的三角尖顶变成了几个相连的圆瓣。[俯视云顶](CumulusHigh.jpg) 使用 `cloudcam high`。
+
+上升气流较强时，局部湿度对云顶高度的影响减小。积云上部用 4580 m 周期采样同一张体噪声，以 G、B 两个通道构造较大的圆瓣，原有 2120 m 周期的云瓣继续提供小尺度起伏。弱上升气流区域保留原来的高度曲线。云底、层积云和薄边的计算保持不变。
+
 ## 云体、薄边和阴影
 
 [![低角度下的主体与薄边](TilingNuanceLow.jpg)](TilingNuanceLow.jpg)

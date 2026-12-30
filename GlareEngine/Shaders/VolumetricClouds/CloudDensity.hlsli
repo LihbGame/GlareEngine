@@ -59,16 +59,22 @@ float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
     float4 local = CloudWeather.SampleLevel(CloudWrap, uv / 18300.0 + 0.31, 0);
     float moisture = 0.31 * (weather.r - 0.5) + 0.36 * (local.r - 0.5)
                    + 0.92 * (CloudShape.x - 0.5);
-    float lift = smoothstep(0.51, 0.98, 0.58 * local.g + 0.42 * weather.g + moisture * 0.42);
+    float buoyancy = 0.58 * local.g + 0.42 * weather.g + moisture * 0.42;
+    float lift = smoothstep(0.51, 0.98, buoyancy);
     float bottom = 0.037 + (weather.a - 0.5) * 0.045 + (local.b - 0.5) * 0.034;
     float z = height01 - bottom;
     float h = z / (0.21 + 0.74 * lift * lift);
+    // Broaden the shoulders of strong updrafts. Local moisture still
+    // controls coverage, but its fine peaks have less influence on height.
+    float updraft = smoothstep(0.45, 1.02, buoyancy - 0.06 * (local.r - 0.5));
+    float towerWeight = smoothstep(0.12, 0.66, lift);
+    float capH = lerp(h, z / (0.21 + 0.74 * updraft * lerp(updraft, 1.0, 0.33)), towerWeight);
     float bankH = (z - 0.016) / (0.16 + 0.14 * local.r);
     // A shallow condensation ramp and a convex cap leave headroom for
     // the shape field. Stronger columns keep a connected, narrower core.
     float2 profile = float2(h, bankH);
     float2 envelope = smoothstep(0.0, float2(0.13, 0.22), profile)
-                    * (1.0 - smoothstep(float2(0.32, 0.39), 1.0, profile));
+                    * (1.0 - smoothstep(float2(0.32, 0.39), 1.0, float2(capH, bankH)));
     float2 threshold = saturate(float2(0.537 - 0.065 * lift, 0.50 + 0.065 * lift)
                              - moisture + 0.36 * (1.0 - CloudAmounts.xy));
     if (!any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
@@ -83,7 +89,17 @@ float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
     {
         float3 q = float3(uv.x, p.y, uv.y);
         float core = CloudMass(OriginalNoise > 0.0 ? p / 12800.0 : q / float3(7100, 16400, 7100));
-        body.x = envelope.x * lerp(core, lobes, 0.46) - threshold.x;
+        float mass = lerp(core, lobes, 0.46);
+        float crown = smoothstep(0.32, 0.54, capH) * towerWeight;
+        [branch]
+        if (crown > 0.0)
+        {
+            // Larger round cells carry the finer lobes on the upper surface.
+            float4 head = CloudNoise(DetailPosition(p.zxy) / 4580.0 + 0.61);
+            float cap = 0.74 * head.g + 0.26 * head.b;
+            mass = lerp(mass, saturate(mass + 0.59 * (cap - 0.45) + 0.035), crown);
+        }
+        body.x = envelope.x * mass - threshold.x;
     }
     if (CloudAmounts.y > 0.0 && envelope.y > threshold.y)
     {
