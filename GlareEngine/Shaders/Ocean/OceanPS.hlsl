@@ -298,6 +298,30 @@ float4 main(OceanVertex input) : SV_Target
     foamColor += reflection * (wetFresnel * 0.16) + sunlight * min(foamGlint * 0.055, 2.5);
 
     radiance = lerp(radiance, foamColor, foam);
-    float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
-    return float4(lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz), Sun) * Optics.w, haze), 1.0);
+
+    // Above the marine haze layer, use the same finite air path as the clouds.
+    float aerialWeight = smoothstep(40.0, 900.0, Eye.y);
+    float mu = dot(-v, Sun.xyz);
+    float3 surface = radiance;
+    if (aerialWeight < 1.0)
+    {
+        float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
+        surface = lerp(radiance, HorizonRadiance(mu, Sun) * Optics.w, haze);
+    }
+    if (aerialWeight > 0.0)
+    {
+        float3 transmission;
+        float3 air = IntegrateAir(-v.y, mu, Eye.y * 0.001, distanceToEye * 0.001 * Optics.z,
+                                  Sun, 8, transmission);
+        float unresolved = smoothstep(800.0, 4000.0, Eye.y) * smoothstep(0.4, 2.5, footprint);
+        float3 meanWater = OpenWater(Sun) * (0.58 + 0.42 * cloudVisibility);
+        float3 aerial = lerp(radiance, meanWater, 0.88 * unresolved) * transmission + air * Optics.w;
+
+        // Match the background behind the outer rings of the finite ocean mesh.
+        float edge = smoothstep(0.65 * Grid.z, Grid.z, length(viewDelta.xz));
+        if (edge > 0.0)
+            aerial = lerp(aerial, OceanBackground(-v, Sun, Eye.y) * Optics.w, edge);
+        surface = lerp(surface, aerial, aerialWeight);
+    }
+    return float4(surface, 1.0);
 }

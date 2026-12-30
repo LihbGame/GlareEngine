@@ -10,6 +10,8 @@ float4 main(float4 position : SV_Position, float3 ray : TEXCOORD0) : SV_Target
     if (CloudControl.w > 0.0 && SceneDepth.Load(coord) != Simulation.z)
         return float4(cloud.rgb, 1.0 - cloud.a);
 
-    float3 clearSky = SkyRadiance(normalize(ray), false, Sun, Eye.y);
+    float3 direction = normalize(ray);
+    float3 clearSky = Eye.w > 0.0 ? OceanBackground(direction, Sun, Eye.y)
+                                  : SkyRadiance(direction, false, Sun, Eye.y);
     return float4(clearSky * cloud.a + cloud.rgb, 1.0);
 }

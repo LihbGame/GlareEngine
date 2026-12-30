@@ -17,43 +17,43 @@ void main(uint2 pixel : SV_DispatchThreadID)
     float2 ndc = uv * float2(2, -2) + float2(-1, 1);
     float3 ray = normalize(ViewRay(ndc));
     float maxDistance = TraceLimit;
-    bool opaque = false;
+    bool clipped = false;
     if (CloudControl.w > 0.0)
     {
         float z = SceneDepth.Load(int3(pixel, 0));
-        opaque = z != Simulation.z;
-        if (opaque)
+        if (z != Simulation.z)
         {
             float4 world = mul(float4(ndc, z, 1.0), InvViewProj);
             float3 delta = world.xyz / world.w - Eye.xyz;
+            float endHeight = Eye.y + delta.y + dot(delta.xz, delta.xz) * (0.5 / PlanetRadius);
             // Both endpoints inside the inner sphere exclude the entire ray.
-            if (Eye.y < CloudShape.z && Eye.y + delta.y + dot(delta.xz, delta.xz) * (0.5 / PlanetRadius) < CloudShape.z)
+            if (Eye.y < CloudShape.z && endHeight < CloudShape.z)
             {
                 Current[pixel] = float4(0, 0, 0, 1);
                 return;
             }
             maxDistance = min(maxDistance, length(delta));
+            // A surface beyond the entire shell (e.g. the ocean below)
+            // doesn't clip any cloud. Keep jitter and history on these rays.
+            clipped = endHeight >= CloudShape.z;
         }
     }
-    // Interleaved gradient noise with a low-discrepancy phase over time.
-    float noise = frac(52.982 * frac(dot(float2(pixel), float2(0.06711056, 0.00583715))));
+    // Scramble the start of each pixel's temporal sequence independently.
+    // A linear screen-space phase prints diagonal lines on thin silhouettes.
+    uint hash = pixel.x * 0x8da6b343u ^ pixel.y * 0xd8163841u;
+    hash = (hash ^ (hash >> 16)) * 0x7feb352du;
+    hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
+    float noise = float(hash >> 8) * (1.0 / 16777216.0);
     float jitter = frac(noise + CloudFrame.x * 0.61803399);
-    float distance;
-    float4 color = TraceCloud(ray, opaque ? 0.5 : jitter, false, distance, maxDistance);
+    float2 moments;
+    float4 color = TraceCloud(ray, clipped ? 0.5 : jitter, false, moments, maxDistance);
+    float distance = moments.x;
 
-    // A jittered ray can miss a thin wisp for a frame. Reproject along the
-    // lower part of the shell in that case, but only for small camera motion.
-    bool missed = distance == 0.0;
-    if (missed && !opaque && CloudFrame.y > 0.0)
-    {
-        float2 interval = CloudInterval(Eye.y, ray.y);
-        if (interval.y > interval.x)
-            distance = lerp(interval.x, interval.y, 0.18);
-    }
-    if (!opaque && CloudFrame.y > 0.0 && distance > 0.0)
+    bool missed = color.a == 1.0;
+    if (!clipped && CloudFrame.y > 0.0 && distance > 0.0)
     {
         float3 previous = Eye.xyz + ray * distance;
-        previous.xz -= Wind.xy * (Wind.z * Simulation.y);
+        previous.xz -= Wind.xy * (Wind.z * Simulation.y * moments.y);
         float4 clip = mul(float4(previous, 1), CloudPrevViewProj);
         float2 prevUV = clip.xy / max(clip.w, 0.001) * float2(0.5, -0.5) + 0.5;
         if (clip.w > 0.0 && all(prevUV > 0.0) && all(prevUV < 1.0))
@@ -65,7 +65,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
             float difference = abs(color.a - history.a);
             float confidence = 1.0 - smoothstep(0.06, 0.32 + 0.33 * stable, difference);
             if (missed)
-                confidence *= stable;
+                confidence *= 0.65 * stable;
             // Limit radiance and transmittance together to avoid dark fringes.
             float3 limit = 0.10 + 0.21 * stable + 0.38 * color.rgb;
             float3 delta = abs(history.rgb - color.rgb) / limit;

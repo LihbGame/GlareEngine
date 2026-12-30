@@ -278,43 +278,45 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	mReset = false;
 	mFrame ^= 1;
 
-	context.PIXBeginEvent(L"Ocean sky and waves");
-	context.TransitionResource(mIndices, D3D12_RESOURCE_STATE_INDEX_BUFFER);
-	context.TransitionResource(g_SceneColorBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET);
-	context.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_DEPTH_WRITE, true);
-	context.ClearDepth(g_SceneDepthBuffer, REVERSE_Z ? 0.0f : 1.0f);
-	context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV());
-	context.SetViewportAndScissor(0, 0, g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetHeight());
-	// The cloud pass draws the sky and optionally supplies lighting for the water.
 	const bool cloudy = sky && clouds.Enabled;
-	if (cloudy)
+	auto drawOcean = [&]()
 	{
-		clouds.Render(context, view, cb.sun, true);
+		context.PIXBeginEvent(L"Ocean sky and waves");
+		context.TransitionResource(mIndices, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+		context.TransitionResource(g_SceneColorBuffer, D3D12_RESOURCE_STATE_RENDER_TARGET);
 		context.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_DEPTH_WRITE, true);
+		context.ClearDepth(g_SceneDepthBuffer, REVERSE_Z ? 0.0f : 1.0f);
 		context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV());
-	}
-	cb.simulation.z = cloudy ? 1.0f : 0.0f;
-	textures[7] = cloudy ? clouds.Reflection() : textures[3];
-	textures[8] = cloudy ? clouds.Shadow() : textures[3];
+		context.SetViewportAndScissor(0, 0, g_SceneColorBuffer.GetWidth(), g_SceneColorBuffer.GetHeight());
+		cb.simulation.z = cloudy ? 1.0f : 0.0f;
+		textures[7] = cloudy ? clouds.Reflection() : textures[3];
+		textures[8] = cloudy ? clouds.Shadow() : textures[3];
 
-	context.SetRootSignature(mDrawRS);
-	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
-	context.SetDynamicDescriptors(1, 0, _countof(textures), textures);
-	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	if (sky && !cloudy)
-	{
-		context.SetPipelineState(mSky);
-		context.Draw(3);
-	}
-	else if (!sky)
-	{
-		float black[] = { 0, 0, 0, 1 };
-		context.ClearColor(g_SceneColorBuffer, black);
-	}
-	context.SetPipelineState(wireframe ? mWire : mWater);
-	context.SetIndexBuffer(mIndices.IndexBufferView());
-	context.DrawIndexed(mIndices.GetElementCount());
-	context.PIXEndEvent();
+		context.SetRootSignature(mDrawRS);
+		context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+		context.SetDynamicDescriptors(1, 0, _countof(textures), textures);
+		context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		if (sky && !cloudy)
+		{
+			context.SetPipelineState(mSky);
+			context.Draw(3);
+		}
+		else
+		{
+			float black[] = { 0, 0, 0, 1 };
+			context.ClearColor(g_SceneColorBuffer, black);
+		}
+		context.SetPipelineState(wireframe ? mWire : mWater);
+		context.SetIndexBuffer(mIndices.IndexBufferView());
+		context.DrawIndexed(mIndices.GetElementCount());
+		context.PIXEndEvent();
+	};
+
+	// Water samples the cloud environment and supplies the depth limit for the view rays.
+	if (cloudy)
+		clouds.Render(context, view, cb.sun, true, false, drawOcean);
+	else
+		drawOcean();
 }
 
 float Ocean::MinimumEyeHeight() const

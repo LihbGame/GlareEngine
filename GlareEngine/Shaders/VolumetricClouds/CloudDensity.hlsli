@@ -15,52 +15,200 @@ float4 CloudNoise(float3 uvw)
     return lerp(a, b, frac(z));
 }
 
-float CloudDensity(float3 world, float height01, float detail, out float rain)
+float WorleyFBM(float3 cells)
+{
+    return dot(cells, float3(0.625, 0.25, 0.125));
+}
+
+// Rotate the cloud lobes relative to the main mass.
+float3 DetailPosition(float3 q)
+{
+    // Orthonormal basis keeps the cell size independent of direction.
+    return float3(dot(q, float3(0.36, -0.48, 0.80)),
+                  dot(q, float3(0.80, 0.60, 0.00)),
+                  dot(q, float3(-0.48, 0.64, 0.60)));
+}
+
+// Dilate the low end with inverted cellular noise. The upper endpoint stays
+// fixed, so the interior remains solid when the edge pattern changes.
+float CloudMass(float3 uvw)
+{
+    float4 noise = CloudNoise(uvw);
+    // Original already includes the Worley term in R.
+    if (OriginalNoise > 0.0)
+        return noise.r;
+    float cells = WorleyFBM(noise.gba);
+    return (noise.r + cells) / (1.0 + cells);
+}
+
+// Low clouds share the condensation level. Updrafts form deep towers while
+// the more stable parts of the weather field favour broken, shallow banks.
+// X retains broad relief, Y adds fine erosion for translucent margins.
+float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
 {
     rain = 0;
-    if (height01 <= 0.0 || height01 >= 1.0 || CloudShape.x <= 0.0)
+    if (height01 <= 0.0 || height01 >= 1.0)
         return 0;
 
-    // Advect weather and shape together, shearing the tops downwind.
-    float2 drift = Drift.xy;
     float3 p = world;
-    p.xz -= drift + Drift.zw * (540.0 * height01);
+    p.xz -= Drift.xy + Drift.zw * (160.0 * height01);
     float4 weather = CloudWeather.SampleLevel(CloudWrap, p.xz / 96000.0, 0);
-    rain = CloudControl.y * smoothstep(0.28, 0.76, weather.r);
+    // A second, oblique weather footprint resolves individual thermals
+    // within each broad moist region. Both fields follow the same wind.
+    float2 uv = float2(dot(p.xz, float2(0.8, 0.6)), dot(p.xz, float2(-0.6, 0.8)));
+    float4 local = CloudWeather.SampleLevel(CloudWrap, uv / 18300.0 + 0.31, 0);
+    float moisture = 0.31 * (weather.r - 0.5) + 0.36 * (local.r - 0.5)
+                   + 0.92 * (CloudShape.x - 0.5);
+    float lift = smoothstep(0.51, 0.98, 0.58 * local.g + 0.42 * weather.g + moisture * 0.42);
+    float bottom = 0.037 + (weather.a - 0.5) * 0.045 + (local.b - 0.5) * 0.034;
+    float z = height01 - bottom;
+    float h = z / (0.21 + 0.74 * lift * lift);
+    float bankH = (z - 0.016) / (0.16 + 0.14 * local.r);
+    // A shallow condensation ramp and a convex cap leave headroom for
+    // the shape field. Stronger columns keep a connected, narrower core.
+    float2 profile = float2(h, bankH);
+    float2 envelope = smoothstep(0.0, float2(0.13, 0.22), profile)
+                    * (1.0 - smoothstep(float2(0.32, 0.39), 1.0, profile));
+    float2 threshold = saturate(float2(0.537 - 0.065 * lift, 0.50 + 0.065 * lift)
+                             - moisture + 0.36 * (1.0 - CloudAmounts.xy));
+    if (!any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
+        return 0;
 
-    // A shallow stratus deck grows into stratocumulus and tall cumulus towers.
-    float h = height01 / (0.24 + 0.76 * weather.g);
-    if (h >= 1.0)
-        return 0;
-    float profile = smoothstep(0.015, 0.20, h) * (1.0 - smoothstep(0.33, 1.0, h));
-    float threshold = 0.54 - 0.67 * (weather.r - 0.5) - 1.28 * (CloudShape.x - 0.5);
-    threshold += 0.52 * (1.0 - profile);
-    if (threshold >= 1.0)
-        return 0;
-    float body = CloudNoise(p / 12800.0).r - threshold;
-    if (body <= 0.0)
+    // Narrow vertical cores carry a second population of round lobes.
+    // Their centres are independent of the weather map's cell boundaries.
+    float4 puff = CloudNoise(DetailPosition(p) / 2120.0 + 0.28);
+    float lobes = 0.46 * puff.r + 0.34 * puff.g + 0.15 * puff.b + 0.05 * puff.a + 0.12;
+    float2 body = 0.0;
+    if (CloudAmounts.x > 0.0 && envelope.x > threshold.x)
+    {
+        float3 q = float3(uv.x, p.y, uv.y);
+        float core = CloudMass(OriginalNoise > 0.0 ? p / 12800.0 : q / float3(7100, 16400, 7100));
+        body.x = envelope.x * lerp(core, lobes, 0.46) - threshold.x;
+    }
+    if (CloudAmounts.y > 0.0 && envelope.y > threshold.y)
+    {
+        // Tilt the horizontal slice through the volume so crossing either
+        // horizontal tile length does not return to the same noise column.
+        float3 bankUV = DetailPosition(p / float3(4900, 2690, 3980)).zxy;
+        float bank = CloudMass(bankUV + 0.37);
+        body.y = envelope.y * saturate(bank + 0.48 * (lobes - 0.56)) - threshold.y;
+    }
+    float base = max(body.x, body.y);
+    if (base <= 0.0)
         return 0;
 
-    // Distant and shadow samples use expected erosion to preserve optical depth.
-    float erosion = 0.5;
+    rain = CloudControl.y * smoothstep(0.28, 0.76, weather.r) * saturate(0.35 + weather.b);
+
+    // Broad relief follows the volume into the light probes. The fine
+    // octave only changes the second density, used at thin margins.
+    float meanCut = 0.072 * CloudControl.x;
+    float2 cut = meanCut;
+    float shell = 1.0 - smoothstep(0.15, 0.30, base);
     [branch]
-    if (detail > 0.0 && CloudControl.x > 0.0)
+    if (detail.x * shell > 0.0 && meanCut > 0.0)
     {
         float3 q = p;
-        q.xz += (weather.ba - 0.5) * (195.0 * (1.0 - h)) - 0.09 * drift;
+        q.xz -= 0.09 * Drift.xy;
         q.y -= Simulation.x * 2.2;
-        float3 cells = CloudNoise(q / 1960.0).gba;
-        if (detail > 0.6 && body < 0.30)
+        if (CloudDetailStrength.x > 0.0)
         {
-            float3 smallCells = CloudNoise(q.zxy / 480.0).gba;
-            float micro = dot(smallCells, float3(0.55, 0.30, 0.15));
-            cells += (micro - 0.47) * 0.64 * smoothstep(0.6, 1.0, detail) * (1.0 - smoothstep(0.2, 0.3, body));
+            float4 cells = CloudNoise(DetailPosition(q.zxy) / 1960.0);
+            float relief = WorleyFBM(cells.gba) - 0.47;
+            relief *= lerp(1.0, -1.0, smoothstep(0.02, 0.20, h));
+            relief += 0.50 * (cells.a - 0.47) + 0.22 * (cells.b - 0.47);
+            cut += meanCut * clamp(2.05 * relief * CloudDetailStrength.x, -0.56, 0.56) * detail.x * shell;
         }
-        float fine = dot(cells, float3(0.625, 0.25, 0.125));
-        float billows = lerp(fine, 1.0 - fine, smoothstep(0.06, 0.36, h));
-        erosion = lerp(erosion, billows, detail);
+
+        float fringe = 1.0 - smoothstep(0.07, 0.16, base);
+        if (detail.y * fringe > 0.0 && CloudDetailStrength.y > 0.0)
+        {
+            float4 fine = CloudNoise(DetailPosition(q.yzx) / 480.0 + 0.37);
+            float micro = 0.54 * (fine.g - 0.47) + 0.28 * (fine.r - 0.5)
+                        + 0.18 * (fine.b - 0.47) * detail.y;
+            // Keep the original response through 2, then widen the erosion limit.
+            float strength = CloudDetailStrength.y;
+            float limit = 0.43 * max(1.0, 0.5 * strength);
+            float change = clamp(2.25 * micro * strength, -limit, limit);
+            cut.y = max(0.0, cut.y - meanCut * change * detail.y * fringe);
+        }
     }
-    return profile * saturate((body - 0.20 * CloudControl.x * saturate(0.5 + (erosion - 0.5) * 1.42)) * 3.65);
+    float2 scale = rcp(1.0 - cut);
+    // Roll off extinction smoothly so dense cells still retain gradients.
+    float2 tower = max(0.0, (body.x - cut) * scale * 9.0);
+    float2 bank = max(0.0, (body.y - cut) * scale * 6.0);
+    tower *= rsqrt(1.0 + tower * tower) * CloudAmounts.x;
+    bank *= rsqrt(1.0 + bank * bank) * CloudAmounts.y;
+    return max(tower, bank * 0.68);
+}
+
+// Upper winds advect the layers at distinct speeds. Use the same ratios for
+// reprojection so changing the wind bearing never rotates the entire texture.
+static const float MidSpeed = 1.45;
+static const float HighSpeed = 2.1;
+
+float4 MidWeather(float2 p)
+{
+    return CloudWeather.SampleLevel(CloudWrap, p / 76000.0 + 0.421, 0);
+}
+
+float MidField(float coverage)
+{
+    return smoothstep(0.43, 0.94, coverage + (CloudShape.x - 0.5) * 1.45);
+}
+
+float Altocumulus(float2 xz, float h)
+{
+    float2 p = xz - MidSpeed * Drift.xy;
+    float4 weather = MidWeather(p);
+    float field = MidField(weather.r);
+    if (field <= 0.0)
+        return 0;
+
+    // Organize small rounded tufts into gently bending rows.
+    p.y += (weather.a - 0.5) * 290.0;
+    float2 row = float2(dot(p, float2(0.8, 0.6)), dot(p, float2(-0.6, 0.8)));
+    float4 cells = CloudNoise(float3(row / float2(7600, 4200), 0.31 + h * 0.086));
+    float clumps = dot(cells, float4(0.28, 0.45, 0.19, 0.08));
+    float profile = saturate(1.0 - 4.0 * (h - 0.5) * (h - 0.5));
+    float3 q = DetailPosition(float3(row.x, h * 154.0, row.y));
+    float detail = WorleyFBM(CloudNoise(q / 1960.0 + 0.6).gba);
+    float body = clumps + 0.16 * field + 0.24 * (detail - 0.5) - 0.57 - 0.28 * (1.0 - profile);
+    return field * profile * saturate(body * 5.0);
+}
+
+float2 CirrusFlow(float2 xz, float h)
+{
+    float2 p = xz - HighSpeed * Drift.xy - Drift.zw * (h * 560.0);
+    return float2(dot(p, float2(0.62, -0.785)), dot(p, float2(0.785, 0.62)));
+}
+
+float4 HighWeather(float2 flow)
+{
+    return CloudWeather.SampleLevel(CloudWrap, flow / float2(138000, 70000) + 0.128, 0);
+}
+
+float HighField(float coverage)
+{
+    return smoothstep(0.30, 0.91, coverage + (CloudShape.x - 0.5) * 1.4);
+}
+
+float Cirrus(float2 xz, float h)
+{
+    float2 flow = CirrusFlow(xz, h);
+    float4 weather = HighWeather(flow);
+    float field = HighField(weather.r);
+    if (field <= 0.0)
+        return 0;
+
+    // Deflect long filaments with a smooth potential before adding fine fibres.
+    float4 bend = CloudWeather.SampleLevel(CloudWrap, flow / 89000.0 + 0.73, 0);
+    float4 eddies = CloudWeather.SampleLevel(CloudWrap, flow / 22500.0 + 0.24, 0);
+    flow.y += 4400.0 * (bend.g - 0.5) + 540.0 * (eddies.r - 0.5) + 80.0 * weather.a;
+    flow.x += 2700.0 * (bend.r - 0.5);
+    float veil = CloudWeather.SampleLevel(CloudWrap, flow / float2(72000, 17800), 0).r;
+    float fibres = CloudWeather.SampleLevel(CloudWrap, flow / float2(38000, 3000) + 0.51, 0).r;
+    float profile = saturate(1.0 - 4.0 * (h - 0.5) * (h - 0.5));
+    return field * profile * smoothstep(0.27, 0.94, 0.50 * veil + 0.32 * fibres + 0.18 * eddies.g);
 }
 
 #endif

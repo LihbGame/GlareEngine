@@ -341,6 +341,25 @@ void App::Startup(void)
 	{
 		mIsHideUI = !mIsHideUI;
 	});
+	mEngineUI->RegisterConsoleCommand("cloudcam", "Ocean cloud viewpoint [low|high|sea|tower]", [this](const std::string& view)
+	{
+		if (!EngineGlobal::gCurrentScene || !EngineGlobal::gCurrentScene->GetOcean())
+		{
+			EngineLog::AddLogUtf8(EngineLogLevel::Info, "Switch to Ocean to use cloudcam.");
+			return;
+		}
+		const XMFLOAT3 up(0, 1, 0);
+		if (view == "high")
+			mOceanCamera->LookAt(XMFLOAT3(0, 5800, 0), XMFLOAT3(1000, 4700, -450), up);
+		else if (view == "sea")
+			mOceanCamera->LookAt(XMFLOAT3(0, 3000, 0), XMFLOAT3(1000, 2750, 0), up);
+		else if (view == "tower")
+			mOceanCamera->LookAt(XMFLOAT3(0, 4820, 0), XMFLOAT3(1000, 4510, -200), up);
+		else if (view == "low")
+			mOceanCamera->LookAt(XMFLOAT3(0, 7, 0), XMFLOAT3(1000, 300, 120), up);
+		else
+			EngineLog::AddLogUtf8(EngineLogLevel::Info, "Usage: cloudcam low|high|sea|tower");
+	});
 	mEngineUI->RegisterConsoleCommand("resetcam", "Reset camera position and orientation", [this](const std::string&)
 	{
 		if (EngineGlobal::gCurrentScene && EngineGlobal::gCurrentScene->GetOcean())

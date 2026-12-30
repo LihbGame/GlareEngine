@@ -7,14 +7,18 @@ cbuffer CloudConstants : register(b0)
 {
     float4x4 InvViewProj;
     float4x4 CloudPrevViewProj;
-    float4 Eye;
+    float4 Eye;          // Camera position, ocean background enabled
     float4 Sun;          // Direction to light, intensity
-    float4 Wind;         // Horizontal direction, speed
+    float3 Wind;         // Horizontal direction and speed
+    float OriginalNoise; // R already includes the cellular term
     float4 Simulation;   // Time, time step, far clip depth, haze
     float4 CloudShape;   // Coverage, extinction scale, base, thickness
     float4 CloudControl; // Erosion, rain, step budget, scene depth available
-    float4 CloudFrame;   // Frame index, history valid, inverse full resolution
+    float2 CloudFrame;   // Frame index, history valid
+    float2 CloudDetailStrength; // Body relief, thin-edge detail
     float4 Drift;        // Horizontal wind displacement and shear direction
+    float4 CloudAmounts; // Cumulus, stratocumulus, altocumulus, cirrus
+    float4 CloudLook;    // Beer-Powder strength, sunset color, iridescence, rim glow
 };
 
 float3 ViewRay(float2 ndc)

@@ -86,4 +86,26 @@ float3 SkyRadiance(float3 ray, bool reflection, float4 Sun, float eyeMeters)
     return sky;
 }
 
+// At flight altitude distant waves are unresolved. Continue their mean
+// radiance beyond the finite ocean mesh instead of showing sky below it.
+float3 OpenWater(float4 sun)
+{
+    return float3(0.012, 0.095, 0.145) * (0.22 + 0.78 * sun.w);
+}
+
+float3 OceanBackground(float3 ray, float4 sun, float eyeMeters)
+{
+    float blend = smoothstep(40.0, 900.0, eyeMeters) * smoothstep(0.01, 0.065, -ray.y);
+    if (blend <= 0.0)
+        return SkyRadiance(ray, false, sun, eyeMeters);
+
+    float3 transmission;
+    float eyeKm = eyeMeters * 0.001;
+    float3 air = IntegrateAir(ray.y, dot(ray, sun.xyz), eyeKm, eyeKm / -ray.y, sun, 8, transmission);
+    float3 water = air + OpenWater(sun) * transmission;
+    if (blend >= 1.0)
+        return water;
+    return lerp(SkyRadiance(ray, false, sun, eyeMeters), water, blend);
+}
+
 #endif

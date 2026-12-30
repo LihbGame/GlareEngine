@@ -22,14 +22,18 @@ namespace
 		XMFLOAT4X4 invViewProj, prevViewProj;
 		XMFLOAT4 eye, sun, wind, simulation;
 		XMFLOAT4 shape, control, frame, drift;
+		XMFLOAT4 cloudAmounts, cloudLook;
 	};
-	static_assert(sizeof(CloudConstants) == 256);
+	static_assert(offsetof(CloudConstants, cloudAmounts) == 256);
+	static_assert(offsetof(CloudConstants, cloudLook) == 272);
+	static_assert(sizeof(CloudConstants) == 288);
 }
 
-void VolumetricClouds::Initialize(ComputeContext& compute)
+void VolumetricClouds::Initialize()
 {
-	mNoiseRS.Reset(1);
+	mNoiseRS.Reset(2);
 	mNoiseRS[0].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 2);
+	mNoiseRS[1].InitAsConstants(0, 2);
 	mNoiseRS.Finalize(L"Cloud noise");
 	mNoisePSO.SetRootSignature(mNoiseRS);
 	mNoisePSO.SetComputeShader(g_pCloudNoiseCS, sizeof(g_pCloudNoiseCS));
@@ -65,19 +69,27 @@ void VolumetricClouds::Initialize(ComputeContext& compute)
 	initSky(mSkyPSO, false);
 	initSky(mSkyMSAA, true);
 
-	compute.PIXBeginEvent(L"Cloud noise and weather");
 	mNoise.CreateArray(L"Cloud volume", 128, 128, 1, 128, DXGI_FORMAT_R8G8B8A8_UNORM);
 	mWeather.Create(L"Cloud weather", 512, 512, 1, DXGI_FORMAT_R8G8B8A8_UNORM);
+}
+
+void VolumetricClouds::BakeNoise(ComputeContext& compute)
+{
+	compute.PIXBeginEvent(L"Cloud noise and weather");
 	compute.TransitionResource(mNoise, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	compute.TransitionResource(mWeather, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	compute.SetRootSignature(mNoiseRS);
 	compute.SetPipelineState(mNoisePSO);
 	D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mNoise.GetUAV(), mWeather.GetUAV() };
-	compute.SetDynamicDescriptors(0, 0, 2, outputs);
+	compute.SetDynamicDescriptors(0, 0, _countof(outputs), outputs);
+	compute.SetConstants(1, mSettings.noiseSeed, static_cast<uint32_t>(mSettings.noiseProfile));
 	compute.Dispatch(16, 16, 128);
 	compute.TransitionResource(mNoise, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	compute.TransitionResource(mWeather, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	compute.PIXEndEvent();
+	mBakedSeed = mSettings.noiseSeed;
+	mBakedProfile = mSettings.noiseProfile;
+	mReset = true;
 }
 
 void VolumetricClouds::InitializeEnvironment()
@@ -95,14 +107,18 @@ void VolumetricClouds::InitializeEnvironment()
 	mShadow.Create(L"Cloud shadow", EnvironmentSize, EnvironmentSize, 1, DXGI_FORMAT_R16_FLOAT);
 }
 
-void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& view, const XMFLOAT4& sun, bool environment, bool msaa)
+void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& view, const XMFLOAT4& sun,
+	bool environment, bool msaa, const std::function<void()>& drawOcean)
 {
 	if (!Enabled)
 		return;
 
 	auto& compute = context.GetComputeContext();
-	if (!mNoise.GetWidth())
-		Initialize(compute);
+	const bool firstBake = !mNoise.GetWidth();
+	if (firstBake)
+		Initialize();
+	if (firstBake || mBakedSeed != mSettings.noiseSeed || mBakedProfile != mSettings.noiseProfile)
+		BakeNoise(compute);
 
 	const uint32_t width = g_SceneColorBuffer.GetWidth();
 	const uint32_t height = g_SceneColorBuffer.GetHeight();
@@ -126,9 +142,9 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	CloudConstants cb{};
 	cb.invViewProj = view.InvViewProj;
 	cb.prevViewProj = valid ? mPrevViewProj : view.ViewProj;
-	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, 0 };
+	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, drawOcean ? 1.0f : 0.0f };
 	cb.sun = sun;
-	cb.wind = { sinf(angle), cosf(angle), s.windSpeed, 0 };
+	cb.wind = { sinf(angle), cosf(angle), s.windSpeed, s.noiseProfile == OriginalNoiseProfile ? 1.0f : 0.0f };
 	mDrift.x += cb.wind.x * s.windSpeed * dt;
 	mDrift.y += cb.wind.y * s.windSpeed * dt;
 	// Turn the upper layer gradually instead of moving it instantaneously on wind edits.
@@ -139,7 +155,9 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	cb.simulation = { mTime, dt, REVERSE_Z ? 0.0f : 1.0f, s.haze };
 	cb.shape = { s.coverage, s.density, s.base, s.thickness };
 	cb.control = { s.erosion, s.rain, static_cast<float>(s.steps), msaa ? 0.0f : 1.0f };
-	cb.frame = { static_cast<float>(frame % 1024), valid ? 1.0f : 0.0f, 1.0f / width, 1.0f / height };
+	cb.frame = { static_cast<float>(frame % 1024), valid ? 1.0f : 0.0f, s.bodyDetail, s.edgeDetail };
+	cb.cloudAmounts = s.cloudAmounts;
+	cb.cloudLook = s.cloudLook;
 
 	auto& history = mHistory[(frame & 1) ^ 1];
 	auto& current = mHistory[frame & 1];
@@ -154,7 +172,12 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		compute.SetRootSignature(mEnvironmentRS);
 		compute.SetPipelineState(mEnvironmentPSO);
-		compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+		// The ocean reflects the sky above the water, even when the camera
+		// has climbed through the cloud deck. Keep the view CB unchanged.
+		auto environmentCB = cb;
+		if (drawOcean)
+			environmentCB.eye.y = 0.0f;
+		compute.SetDynamicConstantBufferView(0, sizeof(environmentCB), &environmentCB);
 		compute.SetDynamicDescriptors(1, 0, 2, inputs);
 		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mReflection.GetUAV(), mShadow.GetUAV() };
 		compute.SetDynamicDescriptors(2, 0, 2, outputs);
@@ -163,6 +186,9 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		compute.PIXEndEvent();
 	}
+
+	if (drawOcean)
+		drawOcean();
 
 	compute.PIXBeginEvent(L"Cloud ray march and reprojection");
 	if (!msaa)
@@ -212,25 +238,144 @@ void VolumetricClouds::DrawUI()
 	{
 		auto& s = mSettings;
 		ImGui::SameLine();
-		ImGui::Checkbox("Pause", &s.paused);
+		mReset |= ImGui::Checkbox("Pause", &s.paused);
 		ImGui::SameLine();
 		if (ImGui::Button("Reset clouds"))
 		{
 			mSettings = {};
+			mPendingSeed = s.noiseSeed;
 			mTime = 0;
 			mDrift = {};
 			mReset = true;
 		}
-		mReset |= ImGui::SliderFloat("Coverage", &s.coverage, 0, 1);
-		mReset |= ImGui::SliderFloat("Density", &s.density, 0, 3);
-		mReset |= ImGui::SliderFloat("Base altitude", &s.base, 300, 5000, "%.0f m");
-		mReset |= ImGui::SliderFloat("Thickness", &s.thickness, 500, 6500, "%.0f m");
-		mReset |= ImGui::SliderFloat("Erosion", &s.erosion, 0, 2);
-		mReset |= ImGui::SliderFloat("Rain", &s.rain, 0, 1);
-		mReset |= ImGui::SliderFloat("Haze", &s.haze, 0, 3);
-		mReset |= ImGui::SliderFloat("Wind speed", &s.windSpeed, 0, 60, "%.1f m/s");
-		mReset |= ImGui::SliderFloat("Wind bearing", &s.windAngle, -180, 180, "%.0f deg");
-		mReset |= ImGui::SliderInt("Cloud steps", &s.steps, 64, 256);
+		auto cloudSlider = [this](const char* label, float& value, float minimum, float maximum, const char* format = "%.3f")
+		{
+			if (ImGui::SliderFloat(label, &value, minimum, maximum, format))
+			{
+				value = std::clamp(value, minimum, maximum);
+				mReset = true;
+			}
+		};
+		struct Weather
+		{
+			const char* name;
+			float coverage, density, base, thickness, erosion;
+			XMFLOAT4 amounts;
+		};
+		static const Settings defaults{};
+		static const Weather weather[] = {
+			{ "Fair weather", defaults.coverage, defaults.density, defaults.base, defaults.thickness, defaults.erosion, defaults.cloudAmounts },
+			{ "Scattered cumulus", 0.399f, 1.1f, 1200, 2150, 1.12f, { 1, 0.42f, 0, 0 } },
+			{ "Cloud sea", 0.642f, 1.22f, 1450, 1900, 0.84f, { 0.86f, 1, 0, 0 } },
+			{ "Towering cumulus", 0.418f, 1.0f, 1100, 5700, 0.96f, { 1, 0.65f, 0, 0 } },
+			{ "Valley mist", 0.66f, 0.82f, 300, 780, 0.78f, { 0.65f, 1, 0, 0 } },
+		};
+		auto& amounts = s.cloudAmounts;
+		const Weather* current = nullptr;
+		for (const auto& preset : weather)
+		{
+			if (s.coverage == preset.coverage && s.density == preset.density && s.base == preset.base &&
+				s.thickness == preset.thickness && s.erosion == preset.erosion &&
+				XMVector4Equal(XMLoadFloat4(&amounts), XMLoadFloat4(&preset.amounts)))
+				current = &preset;
+		}
+		if (ImGui::BeginCombo("Weather", current ? current->name : "Custom"))
+		{
+			for (const auto& preset : weather)
+			{
+				if (ImGui::Selectable(preset.name, current == &preset))
+				{
+					s.coverage = preset.coverage;
+					s.density = preset.density;
+					s.base = preset.base;
+					s.thickness = preset.thickness;
+					s.erosion = preset.erosion;
+					amounts = preset.amounts;
+					mReset = true;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		cloudSlider("Coverage", s.coverage, 0, 1);
+		cloudSlider("Density", s.density, 0, 3);
+
+		struct Preset
+		{
+			const char* name;
+			XMFLOAT4 values;
+		};
+		static const Preset cloudPresets[] = {
+			{ "Low clouds", Settings{}.cloudAmounts },
+			{ "Mixed", { 1.0f, 0.65f, 0.65f, 0.8f } },
+			{ "Cumulus", { 1, 0, 0, 0 } },
+			{ "Stratocumulus", { 0, 1, 0, 0 } },
+			{ "Altocumulus", { 0, 0, 1, 0 } },
+			{ "Cirrus", { 0, 0, 0, 1 } },
+		};
+		auto presetCombo = [this](const char* label, const auto& presets, XMFLOAT4& values)
+		{
+			const Preset* selected = nullptr;
+			for (const auto& preset : presets)
+			{
+				const auto& p = preset.values;
+				if (values.x == p.x && values.y == p.y && values.z == p.z && values.w == p.w)
+					selected = &preset;
+			}
+			if (ImGui::BeginCombo(label, selected ? selected->name : "Custom"))
+			{
+				for (const auto& preset : presets)
+				{
+					if (ImGui::Selectable(preset.name, selected == &preset))
+					{
+						values = preset.values;
+						mReset = true;
+					}
+				}
+				ImGui::EndCombo();
+			}
+		};
+		presetCombo("Cloud preset", cloudPresets, amounts);
+		cloudSlider("Cumulus", amounts.x, 0, 1);
+		cloudSlider("Stratocumulus", amounts.y, 0, 1);
+		cloudSlider("Altocumulus", amounts.z, 0, 1);
+		cloudSlider("Cirrus", amounts.w, 0, 1);
+
+		// Keep the order in sync with NoiseProfile in CloudNoiseCS.
+		static const char* noiseProfiles[] = { "Classic", "Billows", "Broken", "Original" };
+		ImGui::Combo("3D noise", &s.noiseProfile, noiseProfiles, IM_ARRAYSIZE(noiseProfiles));
+		ImGui::InputScalar("Noise seed", ImGuiDataType_U32, &mPendingSeed);
+		if (ImGui::Button("Apply seed"))
+			s.noiseSeed = mPendingSeed;
+		ImGui::SameLine();
+		if (ImGui::Button("New noise"))
+			mPendingSeed = ++s.noiseSeed;
+
+		static const Preset lightPresets[] = {
+			{ "Natural", Settings{}.cloudLook },
+			{ "Vivid sunset", { 1.0f, 1.65f, 1.25f, 1.15f } },
+			{ "Pearlescent", { 0.85f, 0.40f, 2.0f, 0.65f } },
+			{ "No tint", { 1.0f, 0.0f, 0.0f, 0.0f } },
+		};
+		presetCombo("Cloud lighting", lightPresets, s.cloudLook);
+		cloudSlider("Powder effect", s.cloudLook.x, 0, 1);
+		cloudSlider("Sunset color", s.cloudLook.y, 0, 2);
+		cloudSlider("Iridescence", s.cloudLook.z, 0, 2);
+		cloudSlider("Rim glow", s.cloudLook.w, 0, 2);
+
+		cloudSlider("Base altitude", s.base, 300, 5000, "%.0f m");
+		cloudSlider("Thickness", s.thickness, 500, 6500, "%.0f m");
+		cloudSlider("Erosion", s.erosion, 0, 2);
+		cloudSlider("Body detail", s.bodyDetail, 0, 2);
+		cloudSlider("Edge detail", s.edgeDetail, 0, 4);
+		cloudSlider("Rain", s.rain, 0, 1);
+		cloudSlider("Haze", s.haze, 0, 3);
+		cloudSlider("Wind speed", s.windSpeed, 0, 60, "%.1f m/s");
+		cloudSlider("Wind bearing", s.windAngle, -180, 180, "%.0f deg");
+		if (ImGui::SliderInt("Cloud steps", &s.steps, 64, 256))
+		{
+			s.steps = std::clamp(s.steps, 64, 256);
+			mReset = true;
+		}
 	}
 	ImGui::PopID();
 }

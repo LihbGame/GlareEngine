@@ -1,11 +1,18 @@
-// One-time bake. The first 16 slices also fill a 4x4 grid of weather tiles.
+// Rebuild on first use or a seed/profile change. The first 16 slices also fill a 4x4 grid of weather tiles.
 RWTexture2DArray<float4> ShapeNoise : register(u0);
 RWTexture2D<float4> Weather : register(u1);
+
+cbuffer NoiseConstants : register(b0)
+{
+    uint NoiseSeed;
+    uint NoiseProfile; // 0: Classic, 1: Billows, 2: Broken, 3: Original
+};
 
 // Periods are powers of two. Wrap lattice coordinates, never the local offset.
 float3 CloudHash(int3 cell, uint period)
 {
     uint3 p = asuint(cell) & (period - 1u);
+    p ^= NoiseSeed * uint3(747796405u, 2891336453u, 277803737u);
     p = p * 1664525u + 1013904223u;
     p.x += p.y * p.z;
     p.y += p.z * p.x;
@@ -62,22 +69,62 @@ float4 BakeWeather(float2 uv)
         + 0.27 * GradientNoise(p, 32) + 0.13 * GradientNoise(p, 64);
     float type = 0.64 + GradientNoise(p.zxy, 8) + 0.55 * GradientNoise(p.zxy, 16);
 
-    // Perpendicular gradient of a scalar potential gives a divergence-free warp.
-    const float3 d = float3(1.0 / 512.0, 0, 0);
-    float2 curl = float2(GradientNoise(p + d.yxy, 64) - GradientNoise(p - d.yxy, 64),
-                         GradientNoise(p - d, 64) - GradientNoise(p + d, 64));
-    return saturate(float4(coverage, type, 0.5 + 2.0 * curl));
+    float precipitation = 0.45 + GradientNoise(p.yzx + 0.17, 8)
+                        + 0.38 * GradientNoise(p + 0.62, 16);
+    float variation = 0.5 + GradientNoise(p + 0.81, 32);
+    return saturate(float4(coverage, type, precipitation, variation));
+}
+
+float4 BakeShape(float3 p)
+{
+    [branch]
+    if (NoiseProfile == 3)
+    {
+        float perlin = 0.56 * GradientNoise(p, 4) + 0.27 * GradientNoise(p, 8)
+            + 0.12 * GradientNoise(p, 16) + 0.05 * GradientNoise(p, 32);
+        float3 cells = float3(Worley(p, 8), Worley(p, 16), Worley(p, 32));
+        float billows = dot(cells, float3(0.625, 0.25, 0.125));
+        return saturate(float4(0.5 + 1.15 * perlin + 0.53 * (billows - 0.47), cells));
+    }
+
+    float perlin = 0.54 * GradientNoise(p, 4) + 0.28 * GradientNoise(p, 8)
+                 + 0.13 * GradientNoise(p, 16) + 0.05 * GradientNoise(p, 32);
+    float3 cells = float3(Worley(p, 8), Worley(p.zxy + 0.32, 16), Worley(p.yzx + 0.19, 32));
+
+    // All fields have integer periods on the unit cube, including the
+    // anisotropic noise. Changing profile leaves the weather layout intact.
+    if (NoiseProfile == 1)
+    {
+        // Larger cellular lobes grow in clusters, with smaller lobes on top.
+        float lobes = Worley(p + float3(0.21, 0.54, 0.86), 4);
+        float lift = saturate(0.5 + 1.5 * GradientNoise(p.zxy + 0.47, 4));
+        perlin = 0.84 * perlin + (lobes - 0.46) * (0.18 + 0.24 * lift);
+        cells = lerp(cells, float3(lobes, cells.xy), 0.34 + 0.30 * lift);
+    }
+    else if (NoiseProfile == 2)
+    {
+        // Elongated, fractured banks. Intermittent ridges cut channels
+        // through the broad mass while retaining smaller detached tufts.
+        float3 q = p * float3(1.0, 2.0, 2.0);
+        float ridge = abs(GradientNoise(q + 0.73, 8));
+        float pockets = GradientNoise(q.yzx + 0.23, 4);
+        perlin = 0.60 * perlin + 0.43 * pockets + 0.40 * (ridge - 0.16);
+        cells = lerp(cells, cells.yzz, 0.50);
+    }
+
+    // Worley returns one minus distance. Raise the lower bound in the
+    // valleys, preserving dense Perlin cores instead of adding white peaks.
+    float valleys = 1.0 - dot(cells, float3(0.625, 0.25, 0.125));
+    float floorValue = 0.46 * valleys;
+    float mass = saturate((0.53 + 1.10 * perlin - floorValue) / (1.0 - floorValue));
+    return float4(mass, cells);
 }
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
     float3 p = (float3(id) + 0.5) / 128.0;
-    float perlin = 0.56 * GradientNoise(p, 4) + 0.27 * GradientNoise(p, 8)
-        + 0.12 * GradientNoise(p, 16) + 0.05 * GradientNoise(p, 32);
-    float3 cells = float3(Worley(p, 8), Worley(p, 16), Worley(p, 32));
-    float billows = dot(cells, float3(0.625, 0.25, 0.125));
-    ShapeNoise[id] = saturate(float4(0.5 + 1.15 * perlin + 0.53 * (billows - 0.47), cells));
+    ShapeNoise[id] = BakeShape(p);
 
     if (id.z < 16)
     {
