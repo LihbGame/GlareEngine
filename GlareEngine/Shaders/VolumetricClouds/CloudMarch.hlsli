@@ -50,7 +50,7 @@ float CloudHeight(float3 p, float2 layer)
     return (altitude - layer.x) / layer.y;
 }
 
-float2 CloudExtinction(float3 p, float h, float2 detail, out float rain)
+float2 CloudExtinction(float3 p, float h, float3 detail, out float rain)
 {
     float2 density = CloudDensity(p, h, detail, rain);
     return density * (0.010 * CloudShape.y) * (1.0 + rain * 0.85);
@@ -89,7 +89,7 @@ float2 SunOpticalDepth(float3 p, float h, bool coarse, float relief, float phase
         // Resolve medium-scale relief locally, without projecting wisps
         // through the cloud or casting sub-step shadows in the distance.
         float local = i == 0 ? relief : 0.0;
-        float density = CloudDensity(samplePos, sampleH, float2(local, 0.0), rain).x;
+        float density = CloudDensity(samplePos, sampleH, float3(local, 0.0, 0.0), rain).x;
         // The entire stratum is unlikely to have the point density.
         // Bound its influence smoothly while keeping local extinction intact.
         float d = density * (0.010 * CloudShape.y) * width;
@@ -270,7 +270,10 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
     // Near the horizon the shell exit can move tens of kilometres between
     // adjacent rays. Put that extra distance into the far steps so the
     // cloud around the camera keeps a consistent sampling density.
-    float tail = reflection ? 0.0 : max(0.0, span - fullBudgetSpan) * (1.0 - smoothstep(0.0, 5000.0, interval.x));
+    float nearEntry = reflection ? 0.0 : 1.0 - smoothstep(0.0, 5000.0, interval.x);
+    float tail = max(0.0, span - fullBudgetSpan) * nearEntry;
+    // Shift steps toward the camera without moving the shell exit or increasing the budget.
+    float firstSlope = lerp(0.38, 0.22, nearEntry);
 
     // Share all lighting work between two opacity estimates. Only once
     // the ray is complete do we know if a thin sample was backed by cloud.
@@ -281,19 +284,22 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
     for (int i = 0; i < steps; ++i)
     {
         float f = (i + 1.0) / steps;
-        float end = interval.x + (span - tail) * f * (0.38 + 0.62 * f) + tail * f * f * f;
+        float ramp = lerp(f, f * f, nearEntry);
+        float end = interval.x + (span - tail) * f * lerp(firstSlope, 1.0, ramp) + tail * f * f * f;
         float dt = end - start;
         float t = start + jitter.x * dt;
         start = end;
         float3 p = Eye.xyz + t * ray;
         float h = saturate(CloudHeight(p, CloudShape.zw));
         float rain;
-        float2 detail = 0.0;
+        float3 detail = 0.0;
         if (!reflection)
         {
-            detail.x = (1.0 - smoothstep(14000.0, 36000.0, t)) * (1.0 - smoothstep(80.0, 300.0, dt));
-            if (cloud.a > 0.06)
-                detail.y = detail.x * (1.0 - smoothstep(30.0, 115.0, dt));
+            // Fade each band by both camera distance and the length of the current stratum.
+            detail.x = (1.0 - smoothstep(9000.0, 24000.0, t)) * (1.0 - smoothstep(80.0, 300.0, dt));
+            detail.y = (1.0 - smoothstep(3500.0, 10000.0, t)) * (1.0 - smoothstep(30.0, 115.0, dt))
+                     * smoothstep(0.04, 0.16, cloud.a);
+            detail.z = (1.0 - smoothstep(2500.0, 6500.0, t)) * (1.0 - smoothstep(24.0, 80.0, dt));
         }
         float2 opticalDepth = CloudExtinction(p, h, detail, rain) * dt * DistanceFade(t);
         if (max(opticalDepth.x, opticalDepth.y) < 0.0001)
@@ -311,7 +317,7 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
             float rise = min(105.0, CloudShape.w * 0.07);
             float overheadRain;
             float overhead = CloudExtinction(p + float3(0, rise, 0), h + rise / CloudShape.w,
-                                             float2(0.6 * detail.x, 0.0), overheadRain).x;
+                                             float3(0.6 * detail.x, 0.0, 0.0), overheadRain).x;
             skyAccess = lerp(skyAccess, rcp(1.0 + overhead * rise * 4.2), 0.76 * smoothstep(0.15, 0.50, cloud.a));
         }
         float3 source = CloudLighting(skyAccess, h, rain, lightDepth, mu, phases, upperSun);

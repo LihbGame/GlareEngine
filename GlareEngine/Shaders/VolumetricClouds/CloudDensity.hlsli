@@ -43,8 +43,8 @@ float CloudMass(float3 uvw)
 
 // Low clouds share the condensation level. Updrafts form deep towers while
 // the more stable parts of the weather field favour broken, shallow banks.
-// X retains broad relief, Y adds fine erosion for translucent margins.
-float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
+// X retains surface relief, Y adds full erosion for translucent margins.
+float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
 {
     rain = 0;
     if (height01 <= 0.0 || height01 >= 1.0)
@@ -115,8 +115,7 @@ float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
 
     rain = CloudControl.y * smoothstep(0.28, 0.76, weather.r) * saturate(0.35 + weather.b);
 
-    // Broad relief follows the volume into the light probes. The fine
-    // octave only changes the second density, used at thin margins.
+    // Only the broadest detail band follows the volume into the light probes.
     float meanCut = 0.072 * CloudControl.x;
     float2 cut = meanCut;
     float shell = 1.0 - smoothstep(0.15, 0.30, base);
@@ -135,17 +134,28 @@ float2 CloudDensity(float3 world, float height01, float2 detail, out float rain)
             cut += meanCut * clamp(2.05 * relief * CloudDetailStrength.x, -0.56, 0.56) * detail.x * shell;
         }
 
-        float fringe = 1.0 - smoothstep(0.07, 0.16, base);
+        float fringe = 1.0 - smoothstep(0.07 + 0.07 * detail.z, 0.16 + 0.12 * detail.z, base);
+        [branch]
         if (detail.y * fringe > 0.0 && CloudDetailStrength.y > 0.0)
         {
             float4 fine = CloudNoise(DetailPosition(q.yzx) / 480.0 + 0.37);
             float micro = 0.54 * (fine.g - 0.47) + 0.28 * (fine.r - 0.5)
                         + 0.18 * (fine.b - 0.47) * detail.y;
-            // Keep the original response through 2, then widen the erosion limit.
+            // Resolve small curls only on nearby surfaces. Rotate the fine field
+            // independently and advect it with the same wind as the larger folds.
+            [branch]
+            if (detail.z > 0.0)
+            {
+                float4 curls = CloudNoise(DetailPosition(q) / 192.0 + 0.73);
+                // Fade the shortest wavelengths first to reduce undersampling on long steps.
+                float ripple = 0.48 * (curls.b - 0.47) + 0.32 * (fine.a - 0.47);
+                micro += detail.z * (1.12 * (curls.g - 0.47) + 0.65 * (fine.g - 0.47) + detail.z * ripple);
+            }
             float strength = CloudDetailStrength.y;
-            float limit = 0.43 * max(1.0, 0.5 * strength);
+            float limit = (0.43 + 0.92 * detail.z) * max(1.0, 0.5 * strength);
             float change = clamp(2.25 * micro * strength, -limit, limit);
-            cut.y = max(0.0, cut.y - meanCut * change * detail.y * fringe);
+            // Preserve part of the local edge even when another cloud fills the ray behind it.
+            cut = max(0.0, cut - meanCut * change * detail.y * fringe * float2(0.80 * detail.z, 1.0));
         }
     }
     float2 scale = rcp(1.0 - cut);
