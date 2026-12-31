@@ -259,13 +259,19 @@ void TraceUpper(float3 ray, float2 interval, bool high, int steps, float jitter,
     }
 }
 
-void TraceLow(float3 ray, float2 interval, float budget, float jitter, bool reflection,
+void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool reflection,
               float mu, float3 phases, inout float4 cloud, inout float2 moments)
 {
     float span = interval.y - interval.x;
     // Short rays ending on nearby geometry need fewer steps when flying in cloud.
-    float count = budget * lerp(reflection ? 0.57 : 0.72, 1.0, saturate(span / 13000.0));
+    const float fullBudgetSpan = 13000.0;
+    float count = budget * lerp(reflection ? 0.57 : 0.72, 1.0, saturate(span / fullBudgetSpan));
     int steps = max(4, int(count * saturate(span / 1200.0)));
+    // Near the horizon the shell exit can move tens of kilometres between
+    // adjacent rays. Put that extra distance into the far steps so the
+    // cloud around the camera keeps a consistent sampling density.
+    float tail = reflection ? 0.0 : max(0.0, span - fullBudgetSpan) * (1.0 - smoothstep(0.0, 5000.0, interval.x));
+
     // Share all lighting work between two opacity estimates. Only once
     // the ray is complete do we know if a thin sample was backed by cloud.
     float4 fringeCloud = cloud;
@@ -275,9 +281,9 @@ void TraceLow(float3 ray, float2 interval, float budget, float jitter, bool refl
     for (int i = 0; i < steps; ++i)
     {
         float f = (i + 1.0) / steps;
-        float end = interval.x + span * f * (0.38 + 0.62 * f);
+        float end = interval.x + (span - tail) * f * (0.38 + 0.62 * f) + tail * f * f * f;
         float dt = end - start;
-        float t = start + jitter * dt;
+        float t = start + jitter.x * dt;
         start = end;
         float3 p = Eye.xyz + t * ray;
         float h = saturate(CloudHeight(p, CloudShape.zw));
@@ -294,7 +300,7 @@ void TraceLow(float3 ray, float2 interval, float budget, float jitter, bool refl
             continue;
         float upperSun = DeckSunlight(p, false) * DeckSunlight(p, true);
         float relief = detail.x * smoothstep(0.25, 0.80, cloud.a);
-        float2 lightDepth = SunOpticalDepth(p, h, reflection, relief, jitter + i * 0.61803399);
+        float2 lightDepth = SunOpticalDepth(p, h, reflection, relief, jitter.y + i * 0.61803399);
         float2 transmittance = exp(-opticalDepth);
         float2 weight = float2(cloud.a, fringeCloud.a) * (1.0 - transmittance);
         // Probe the column above this point. Exposed tufts on a shallow
@@ -326,7 +332,7 @@ void TraceLow(float3 ray, float2 interval, float budget, float jitter, bool refl
 
 // RGB is premultiplied radiance, A is remaining transmittance. The two
 // visibility-weighted moments are distance and relative advection speed.
-float4 TraceCloud(float3 ray, float jitter, bool reflection, out float2 moments, float maxDistance = TraceLimit)
+float4 TraceCloud(float3 ray, float2 jitter, bool reflection, out float2 moments, float maxDistance = TraceLimit)
 {
     moments = 0.0;
     float4 cloud = float4(0, 0, 0, 1);
@@ -364,7 +370,7 @@ float4 TraceCloud(float3 ray, float jitter, bool reflection, out float2 moments,
         if (index == 0)
             TraceLow(ray, interval, steps, jitter, reflection, mu, phases, cloud, moments);
         else
-            TraceUpper(ray, interval, high, steps, jitter, phases, cloud, moments);
+            TraceUpper(ray, interval, high, steps, jitter.x, phases, cloud, moments);
         if (cloud.a < 0.004)
             break;
     }

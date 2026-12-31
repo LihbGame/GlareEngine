@@ -43,10 +43,13 @@ void main(uint2 pixel : SV_DispatchThreadID)
     uint hash = pixel.x * 0x8da6b343u ^ pixel.y * 0xd8163841u;
     hash = (hash ^ (hash >> 16)) * 0x7feb352du;
     hash = (hash ^ (hash >> 15)) * 0x846ca68bu;
-    float noise = float(hash >> 8) * (1.0 / 16777216.0);
-    float jitter = frac(noise + CloudFrame.x * 0.61803399);
+    // Independent view and light phases keep the shadow samples from
+    // moving in lockstep with the view samples across a cloud bank.
+    float2 noise = float2(hash >> 16, hash & 0xffffu) * (1.0 / 65536.0);
+    // Clipped rays skip history, so keep their per-pixel dither stable.
+    float2 jitter = clipped ? noise : frac(noise + CloudFrame.x * float2(0.75487767, 0.56984029));
     float2 moments;
-    float4 color = TraceCloud(ray, clipped ? 0.5 : jitter, false, moments, maxDistance);
+    float4 color = TraceCloud(ray, jitter, false, moments, maxDistance);
     float distance = moments.x;
 
     bool missed = color.a == 1.0;
