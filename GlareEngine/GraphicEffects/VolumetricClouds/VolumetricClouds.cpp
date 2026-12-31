@@ -1,8 +1,11 @@
 #include "VolumetricClouds.h"
 #include "Graphics/BufferManager.h"
 #include "Graphics/Display.h"
+#include "Graphics/GraphicsCore.h"
 #include "Graphics/SamplerManager.h"
+#include "Graphics/TextureManager.h"
 #include "EngineGUI.h"
+#include <DirectXTex.h>
 #include "CompiledShaders/CloudNoiseCS.h"
 #include "CompiledShaders/CloudTraceCS.h"
 #include "CompiledShaders/CloudEnvironmentCS.h"
@@ -27,6 +30,33 @@ namespace
 	static_assert(offsetof(CloudConstants, cloudAmounts) == 256);
 	static_assert(offsetof(CloudConstants, cloudLook) == 272);
 	static_assert(sizeof(CloudConstants) == 288);
+
+	// Upload on the current command list so switching back from a custom seed
+	// observes the same resource transitions as a procedural bake.
+	bool LoadCloudTexture(ComputeContext& compute, ColorBuffer& target, const wchar_t* name)
+	{
+		const auto path = TextureManager::GetTextureRootFilePath() + L"VolumetricClouds/" + name;
+		ScratchImage image;
+		TexMetadata meta{};
+		const auto desc = target.GetResource()->GetDesc();
+		if (FAILED(LoadFromDDSFile(path.c_str(), DDS_FLAGS_NONE, &meta, image)) ||
+			meta.dimension != TEX_DIMENSION_TEXTURE2D || meta.IsCubemap() || meta.mipLevels != 1 ||
+			meta.format != DXGI_FORMAT_R8G8B8A8_UNORM || meta.width != desc.Width ||
+			meta.height != desc.Height || meta.arraySize != desc.DepthOrArraySize)
+			return false;
+
+		std::vector<D3D12_SUBRESOURCE_DATA> slices;
+		if (FAILED(PrepareUpload(g_Device, image.GetImages(), image.GetImageCount(), meta, slices)))
+			return false;
+
+		const UINT count = static_cast<UINT>(slices.size());
+		const auto size = GetRequiredIntermediateSize(target.GetResource(), 0, count);
+		constexpr UINT alignment = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+		auto upload = compute.ReserveUploadMemory(size + alignment - 1);
+		compute.TransitionResource(target, D3D12_RESOURCE_STATE_COPY_DEST, true);
+		return UpdateSubresources(compute.GetCommandList(), target.GetResource(), upload.Buffer.GetResource(),
+			Math::AlignUp(upload.Offset, alignment), 0, count, slices.data()) != 0;
+	}
 }
 
 void VolumetricClouds::Initialize()
@@ -76,16 +106,24 @@ void VolumetricClouds::Initialize()
 void VolumetricClouds::BakeNoise(ComputeContext& compute)
 {
 	compute.PIXBeginEvent(L"Cloud noise and weather");
-	compute.TransitionResource(mNoise, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	compute.TransitionResource(mWeather, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	compute.SetRootSignature(mNoiseRS);
-	compute.SetPipelineState(mNoisePSO);
-	D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mNoise.GetUAV(), mWeather.GetUAV() };
-	compute.SetDynamicDescriptors(0, 0, _countof(outputs), outputs);
-	compute.SetConstants(1, mSettings.noiseSeed, static_cast<uint32_t>(mSettings.noiseProfile));
-	compute.Dispatch(16, 16, 128);
-	compute.TransitionResource(mNoise, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	compute.TransitionResource(mWeather, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	ColorBuffer* textures[] = { &mNoise, &mWeather };
+	const bool loaded = mSettings.noiseSeed == 0 && mSettings.noiseProfile == OriginalNoiseProfile
+		&& LoadCloudTexture(compute, mNoise, L"Shape.dds")
+		&& LoadCloudTexture(compute, mWeather, L"Weather.dds");
+	if (!loaded)
+	{
+		// Replace the entire set if any default texture is missing or incompatible.
+		for (auto* texture : textures)
+			compute.TransitionResource(*texture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.SetRootSignature(mNoiseRS);
+		compute.SetPipelineState(mNoisePSO);
+		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mNoise.GetUAV(), mWeather.GetUAV() };
+		compute.SetDynamicDescriptors(0, 0, _countof(outputs), outputs);
+		compute.SetConstants(1, mSettings.noiseSeed, static_cast<uint32_t>(mSettings.noiseProfile));
+		compute.Dispatch(16, 16, 128);
+	}
+	for (auto* texture : textures)
+		compute.TransitionResource(*texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	compute.PIXEndEvent();
 	mBakedSeed = mSettings.noiseSeed;
 	mBakedProfile = mSettings.noiseProfile;
@@ -145,6 +183,7 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, drawOcean ? 1.0f : 0.0f };
 	cb.sun = sun;
 	cb.wind = { sinf(angle), cosf(angle), s.windSpeed, s.noiseProfile == OriginalNoiseProfile ? 1.0f : 0.0f };
+	mWindDistance += s.windSpeed * dt;
 	mDrift.x += cb.wind.x * s.windSpeed * dt;
 	mDrift.y += cb.wind.y * s.windSpeed * dt;
 	// Turn the upper layer gradually instead of moving it instantaneously on wind edits.
@@ -152,7 +191,7 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	mDrift.z += (cb.wind.x - mDrift.z) * turn;
 	mDrift.w += (cb.wind.y - mDrift.w) * turn;
 	cb.drift = mDrift;
-	cb.simulation = { mTime, dt, REVERSE_Z ? 0.0f : 1.0f, s.haze };
+	cb.simulation = { mWindDistance, dt, REVERSE_Z ? 0.0f : 1.0f, s.haze };
 	cb.shape = { s.coverage, s.density, s.base, s.thickness };
 	cb.control = { s.erosion, s.rain, static_cast<float>(s.steps), msaa ? 0.0f : 1.0f };
 	cb.frame = { static_cast<float>(frame % 1024), valid ? 1.0f : 0.0f, s.bodyDetail, s.edgeDetail };
@@ -245,6 +284,7 @@ void VolumetricClouds::DrawUI()
 			mSettings = {};
 			mPendingSeed = s.noiseSeed;
 			mTime = 0;
+			mWindDistance = 0;
 			mDrift = {};
 			mReset = true;
 		}

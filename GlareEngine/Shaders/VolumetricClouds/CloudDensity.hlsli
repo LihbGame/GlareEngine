@@ -80,6 +80,9 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     if (!any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
         return 0;
 
+    // Offset the low-frequency 3D shape slightly upward along the wind flow,
+    // keeping weather, coverage and height shear in the horizontal wind frame.
+    p.y -= Simulation.x * 0.10;
     // Narrow vertical cores carry a second population of round lobes.
     // Their centres are independent of the weather map's cell boundaries.
     float4 puff = CloudNoise(DetailPosition(p) / 2120.0 + 0.28);
@@ -122,9 +125,11 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     [branch]
     if (detail.x * shell > 0.0 && meanCut > 0.0)
     {
+        // Advect the erosion bands faster along the wind with a slightly
+        // stronger upward bias, reusing the single 128^3 volume without curl warp.
         float3 q = p;
-        q.xz -= 0.09 * Drift.xy;
-        q.y -= Simulation.x * 2.2;
+        q.xz -= 0.22 * Drift.xy;
+        q.y -= Simulation.x * 0.14;
         if (CloudDetailStrength.x > 0.0)
         {
             float4 cells = CloudNoise(DetailPosition(q.zxy) / 1960.0);

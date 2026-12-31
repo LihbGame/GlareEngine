@@ -41,6 +41,7 @@ private:
 	uint64_t mNextFrame = 0;
 	DirectX::XMFLOAT4 mDrift{};
 	float mTime = 0;
+	float mWindDistance = 0;
 	bool mReset = true;
 
 	static constexpr int OriginalNoiseProfile = 3;
