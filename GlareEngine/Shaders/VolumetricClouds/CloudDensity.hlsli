@@ -164,9 +164,8 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     float florets = 0.0;
     if (cauliflower)
     {
-        // Taper into clear air and solid cloud, away from the lower ramp.
-        florets = smoothstep(0.0, 0.10, body.x) * (1.0 - smoothstep(0.28, 0.56, base))
-                * smoothstep(0.02, 0.17, h);
+        // Keep folds at the condensation level and taper them inside the core.
+        florets = smoothstep(0.0, 0.10, body.x) * (1.0 - smoothstep(0.36, 0.75, base));
     }
     [branch]
     if (detail.x * max(shell, florets) > 0.0 && meanCut > 0.0)
@@ -186,7 +185,8 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
                 // with the finer octaves already fetched for the surface.
                 float buds = 0.54 * (cells.r - 0.54) + 0.36 * (cells.g - 0.47)
                            + 0.22 * (cells.b - 0.47) + 0.13 * (puff.a - 0.47);
-                body.x += clamp(buds * CloudDetailStrength.x, -0.24, 0.17)
+                buds *= CloudDetailStrength.x;
+                body.x += buds * rsqrt(1.0 + 16.0 * buds * buds)
                         * florets * detail.x * CloudControl.x;
                 relief *= -1.95;
             }
@@ -226,10 +226,16 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     // Roll off extinction smoothly so dense cells still retain gradients.
     float2 tower = max(0.0, (body.x - cut) * scale * 9.0);
     float2 bank = max(0.0, (body.y - cut) * scale * 6.0);
-    tower *= rsqrt(1.0 + tower * tower) * CloudAmounts.x;
-    // Shorten the scattering distance inside dense lobes without thickening wisps.
     if (cauliflower)
-        tower *= 1.0 + 1.15 * tower;
+    {
+        // Cluster erosion already steepens the density ramp. Roll off more
+        // gradually and retain water content variations inside dense lobes.
+        float variation = dot(puff.gba - 0.47, float3(1.5, 1.0, 0.55));
+        float packing = 1.0 + variation * rsqrt(1.0 + 2.0 * variation * variation);
+        tower *= rcp(1.0 + 0.75 * tower) * CloudAmounts.x * packing;
+    }
+    else
+        tower *= rsqrt(1.0 + tower * tower) * CloudAmounts.x;
     bank *= rsqrt(1.0 + bank * bank) * CloudAmounts.y;
     return max(tower, bank * 0.68);
 }

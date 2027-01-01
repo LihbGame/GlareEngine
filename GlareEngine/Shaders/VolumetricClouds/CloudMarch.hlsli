@@ -317,8 +317,16 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
         if (!reflection && cloud.a > 0.15)
         {
             float rise = min(105.0, CloudShape.w * 0.07) * rsqrt(max(1.0, CloudShape.y));
+            float3 offset = float3(0, rise, 0);
+            if (CloudNoiseProfile == CauliflowerProfile && CloudAmounts.x > 0.0 && Sun.y > 0.0)
+            {
+                // The vertical probe stays buried under a deep cluster.
+                // Sample the sunward sky through gaps between lower lobes.
+                float tilt = 0.82 * saturate(Sun.w) * (1.0 - smoothstep(0.08, 0.32, h));
+                offset = rise * normalize(lerp(float3(0, 1, 0), Sun.xyz, tilt));
+            }
             float overheadRain;
-            float overhead = CloudExtinction(p + float3(0, rise, 0), h + rise / CloudShape.w,
+            float overhead = CloudExtinction(p + offset, h + offset.y / CloudShape.w,
                                              float3(0.6 * detail.x, 0.0, 0.0), overheadRain).x;
             // Include the near segment so a single gap overhead cannot light
             // an entire dense face. Softer attenuation models diffuse fill.
