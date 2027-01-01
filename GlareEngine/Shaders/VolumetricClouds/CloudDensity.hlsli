@@ -67,37 +67,46 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     float lift = smoothstep(0.51, 0.98, buoyancy);
     float bottom = 0.037 + (weather.a - 0.5) * 0.045 + (local.b - 0.5) * 0.034;
     float z = height01 - bottom;
-    float h = z / (0.21 + 0.74 * lift * lift);
+    float towerDepth = 0.21 + 0.74 * lift * lift;
+    float h = z / towerDepth;
     // Broaden the shoulders of strong updrafts. Local moisture still
     // controls coverage, but its fine peaks have less influence on height.
     float updraft = smoothstep(0.45, 1.02, buoyancy - 0.06 * (local.r - 0.5));
     float towerWeight = smoothstep(0.12, 0.66, lift);
     float capH = lerp(h, z / (0.21 + 0.74 * updraft * lerp(updraft, 1.0, 0.33)), towerWeight);
-    float bankH = (z - 0.016) / (0.16 + 0.14 * local.r);
+    float bankDepth = 0.16 + 0.14 * local.r;
+    float bankH = (z - 0.016) / bankDepth;
     // A shallow condensation ramp and a convex cap leave headroom for
     // the shape field. Stronger columns keep a connected, narrower core.
-    float2 profile = float2(h, bankH);
-    float2 envelope = smoothstep(0.0, float2(0.13, 0.22), profile)
-                    * (1.0 - smoothstep(float2(0.32, 0.39), 1.0, float2(capH, bankH)));
+    float2 ramp = float2(0.13 * towerDepth, 0.22 * bankDepth);
+    float2 envelope = 1.0 - smoothstep(float2(0.32, 0.39), 1.0, float2(capH, bankH));
     float2 threshold = saturate(float2(0.537 - 0.065 * lift, 0.50 + 0.065 * lift)
                              - moisture + 0.36 * (1.0 - CloudAmounts.xy));
     if (cauliflower)
     {
         // Reserve the highest towers for strong updrafts, leaving a broad
         // shoulder for the 3D field to shape the crown.
-        float top = z / (0.31 + 0.65 * updraft * updraft);
-        envelope.x = smoothstep(0.0, 0.10, top) * (1.0 - smoothstep(0.30, 1.0, top));
+        float depth = 0.31 + 0.65 * updraft * updraft;
+        ramp.x = 0.10 * depth;
+        envelope.x = 1.0 - smoothstep(0.30, 1.0, z / depth);
         threshold.x = saturate(0.41 - 0.085 * lift - 1.22 * moisture + 0.32 * (1.0 - CloudAmounts.x));
     }
-    if (!any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
+    // Reject empty space before sampling the volume, allowing for the
+    // maximum downward displacement of the condensation level.
+    float amplitude = min(max(0.0, 0.85 * bottom), min(0.023, 62.0 / CloudShape.w));
+    if (z <= -amplitude || !any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
         return 0;
 
-    // Offset the low-frequency 3D shape slightly upward along the wind flow,
-    // keeping weather, coverage and height shear in the horizontal wind frame.
+    // Reuse the advected billows for subtle folds under dense clouds.
+    // Displace only the lower ramp, leaving the crown and weather intact.
     p.y -= Simulation.x * 0.10;
+    float4 puff = CloudNoise(DetailPosition(p) / 2120.0 + 0.28);
+    float folds = dot(puff.gba - 0.47, float3(2.4, 1.1, 0.5));
+    float baseZ = z + amplitude * folds * rsqrt(1.0 + folds * folds);
+    envelope *= smoothstep(0.0, ramp, float2(baseZ, baseZ - 0.016));
+
     // Narrow vertical cores carry a second population of round lobes.
     // Their centres are independent of the weather map's cell boundaries.
-    float4 puff = CloudNoise(DetailPosition(p) / 2120.0 + 0.28);
     float lobes = 0.46 * puff.r + 0.34 * puff.g + 0.15 * puff.b + 0.05 * puff.a + 0.12;
     float2 body = 0.0;
     if (CloudAmounts.x > 0.0 && envelope.x > threshold.x)
@@ -155,8 +164,7 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     float florets = 0.0;
     if (cauliflower)
     {
-        // Taper into both clear air and solid cloud. Keep the condensation
-        // level flat and allow relief deeper than the thin erosion shell.
+        // Taper into clear air and solid cloud, away from the lower ramp.
         florets = smoothstep(0.0, 0.10, body.x) * (1.0 - smoothstep(0.28, 0.56, base))
                 * smoothstep(0.02, 0.17, h);
     }

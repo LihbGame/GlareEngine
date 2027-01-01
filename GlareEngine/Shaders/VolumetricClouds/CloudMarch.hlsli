@@ -303,7 +303,8 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
                      * smoothstep(0.04, 0.16, cloud.a);
             detail.z = (1.0 - smoothstep(2500.0, 6500.0, t)) * (1.0 - smoothstep(24.0, 80.0, dt));
         }
-        float2 opticalDepth = CloudExtinction(p, h, detail, rain) * dt * DistanceFade(t);
+        float2 extinction = CloudExtinction(p, h, detail, rain);
+        float2 opticalDepth = extinction * dt * DistanceFade(t);
         if (max(opticalDepth.x, opticalDepth.y) < 0.0001)
             continue;
         float upperSun = DeckSunlight(p, false) * DeckSunlight(p, true);
@@ -311,16 +312,19 @@ void TraceLow(float3 ray, float2 interval, float budget, float2 jitter, bool ref
         float2 lightDepth = SunOpticalDepth(p, h, reflection, relief, jitter.y + i * 0.61803399);
         float2 transmittance = exp(-opticalDepth);
         float2 weight = float2(cloud.a, fringeCloud.a) * (1.0 - transmittance);
-        // Probe the column above this point. Exposed tufts on a shallow
-        // bank receive sky fill even when a nearby tower is much taller.
+        // Shorten the sky probe in dense cloud to resolve the illuminated skin.
         float skyAccess = smoothstep(0.0, 0.7, h);
         if (!reflection && cloud.a > 0.15)
         {
-            float rise = min(105.0, CloudShape.w * 0.07);
+            float rise = min(105.0, CloudShape.w * 0.07) * rsqrt(max(1.0, CloudShape.y));
             float overheadRain;
             float overhead = CloudExtinction(p + float3(0, rise, 0), h + rise / CloudShape.w,
                                              float3(0.6 * detail.x, 0.0, 0.0), overheadRain).x;
-            skyAccess = lerp(skyAccess, rcp(1.0 + overhead * rise * 4.2), 0.76 * smoothstep(0.15, 0.50, cloud.a));
+            // Include the near segment so a single gap overhead cannot light
+            // an entire dense face. Softer attenuation models diffuse fill.
+            float column = rise * lerp(extinction.x, overhead, 0.82);
+            float visibility = rcp(1.0 + 2.5 * column);
+            skyAccess = lerp(skyAccess, visibility, 0.76 * smoothstep(0.15, 0.50, cloud.a));
         }
         float3 source = CloudLighting(skyAccess, h, rain, lightDepth, mu, phases, upperSun);
         cloud.rgb += weight.x * source;
