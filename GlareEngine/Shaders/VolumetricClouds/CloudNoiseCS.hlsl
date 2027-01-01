@@ -5,7 +5,7 @@ RWTexture2D<float4> Weather : register(u1);
 cbuffer NoiseConstants : register(b0)
 {
     uint NoiseSeed;
-    uint NoiseProfile; // 0: Classic, 1: Billows, 2: Broken, 3: Original
+    uint NoiseProfile; // 0: Classic, 1: Billows, 2: Broken, 3: Original, 4: Cauliflower
 };
 
 // Periods are powers of two. Wrap lattice coordinates, never the local offset.
@@ -62,6 +62,39 @@ float Worley(float3 uvw, uint period)
     return 1.0 - sqrt(nearest);
 }
 
+// A periodic field of overlapping spheres. Each cell carries a parent and
+// eight smaller lobes anchored to it. Evaluate the union only at bake time.
+float CauliflowerClusters(float3 uvw)
+{
+    float3 p = 4.0 * uvw;
+    int3 cell = int3(floor(p));
+    float3 f = frac(p);
+    float field = -0.30;
+    [loop]
+    for (int i = 0; i < 27; ++i)
+    {
+        int3 offset = int3(i % 3, (i / 3) % 3, i / 9) - 1;
+        int3 id = cell + offset;
+        float3 delta = f - offset - lerp(0.12, 0.88, CloudHash(id, 4));
+        float radius = 0.32 + 0.15 * CloudHash(id + 1, 4).x;
+        float dist = length(delta);
+        // A child can reach at most 1.52 parent radii from the centre.
+        if (dist + field >= 1.52 * radius)
+            continue;
+        field = max(field, radius - dist);
+        [unroll]
+        for (int j = 0; j < 8; ++j)
+        {
+            int3 octant = int3(j & 1, (j >> 1) & 1, j >> 2);
+            float3 rand = CloudHash(2 * id + octant, 8);
+            float3 dir = normalize((2.0 * octant - 1.0) * (0.12 + rand));
+            float r = radius * (0.46 + 0.22 * rand.y);
+            field = max(field, r - length(delta - dir * (0.84 * radius)));
+        }
+    }
+    return saturate(0.56 + 1.85 * field);
+}
+
 float4 BakeWeather(float2 uv)
 {
     float3 p = float3(uv, 0.347);
@@ -93,6 +126,14 @@ float4 BakeShape(float3 p)
 
     // All fields have integer periods on the unit cube, including the
     // anisotropic noise. Changing profile leaves the weather layout intact.
+    if (NoiseProfile == 4)
+    {
+        // Remap Perlin against the gaps in the cellular field. Keep the
+        // finer Worley octaves independent for surface erosion.
+        float lower = 0.90 * (1.0 - CauliflowerClusters(p));
+        float core = saturate((0.74 + 0.44 * perlin - lower) / (1.0 - lower));
+        return float4(core, cells);
+    }
     if (NoiseProfile == 1)
     {
         // Larger cellular lobes grow in clusters, with smaller lobes on top.

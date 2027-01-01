@@ -5,6 +5,9 @@ Texture2DArray<float4> CloudVolume : register(t0);
 Texture2D<float4> CloudWeather : register(t1);
 SamplerState CloudWrap : register(s0);
 
+static const float OriginalProfile = 3.0;
+static const float CauliflowerProfile = 4.0;
+
 // Hardware filters XY. Interpolate the two periodic array slices around Z.
 float4 CloudNoise(float3 uvw)
 {
@@ -35,7 +38,7 @@ float CloudMass(float3 uvw)
 {
     float4 noise = CloudNoise(uvw);
     // Original already includes the Worley term in R.
-    if (OriginalNoise > 0.0)
+    if (CloudNoiseProfile == OriginalProfile)
         return noise.r;
     float cells = WorleyFBM(noise.gba);
     return (noise.r + cells) / (1.0 + cells);
@@ -56,7 +59,8 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     // A second, oblique weather footprint resolves individual thermals
     // within each broad moist region. Both fields follow the same wind.
     float2 uv = float2(dot(p.xz, float2(0.8, 0.6)), dot(p.xz, float2(-0.6, 0.8)));
-    float4 local = CloudWeather.SampleLevel(CloudWrap, uv / 18300.0 + 0.31, 0);
+    bool cauliflower = CloudNoiseProfile == CauliflowerProfile;
+    float4 local = CloudWeather.SampleLevel(CloudWrap, uv / (cauliflower ? 32000.0 : 18300.0) + 0.31, 0);
     float moisture = 0.31 * (weather.r - 0.5) + 0.36 * (local.r - 0.5)
                    + 0.92 * (CloudShape.x - 0.5);
     float buoyancy = 0.58 * local.g + 0.42 * weather.g + moisture * 0.42;
@@ -77,6 +81,14 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
                     * (1.0 - smoothstep(float2(0.32, 0.39), 1.0, float2(capH, bankH)));
     float2 threshold = saturate(float2(0.537 - 0.065 * lift, 0.50 + 0.065 * lift)
                              - moisture + 0.36 * (1.0 - CloudAmounts.xy));
+    if (cauliflower)
+    {
+        // Reserve the highest towers for strong updrafts, leaving a broad
+        // shoulder for the 3D field to shape the crown.
+        float top = z / (0.31 + 0.65 * updraft * updraft);
+        envelope.x = smoothstep(0.0, 0.10, top) * (1.0 - smoothstep(0.30, 1.0, top));
+        threshold.x = saturate(0.41 - 0.085 * lift - 1.22 * moisture + 0.32 * (1.0 - CloudAmounts.x));
+    }
     if (!any(min(envelope - threshold, CloudAmounts.xy) > 0.0))
         return 0;
 
@@ -91,18 +103,33 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     if (CloudAmounts.x > 0.0 && envelope.x > threshold.x)
     {
         float3 q = float3(uv.x, p.y, uv.y);
-        float core = CloudMass(OriginalNoise > 0.0 ? p / 12800.0 : q / float3(7100, 16400, 7100));
-        float mass = lerp(core, lobes, 0.46);
-        float crown = smoothstep(0.32, 0.54, capH) * towerWeight;
         [branch]
-        if (crown > 0.0)
+        if (cauliflower)
         {
-            // Larger round cells carry the finer lobes on the upper surface.
-            float4 head = CloudNoise(DetailPosition(p.zxy) / 4580.0 + 0.61);
-            float cap = 0.74 * head.g + 0.26 * head.b;
-            mass = lerp(mass, saturate(mass + 0.59 * (cap - 0.45) + 0.035), crown);
+            float4 core = CloudNoise(q / float3(10700, 14300, 10700));
+            float4 head = CloudNoise(DetailPosition(p.zxy) / 4650.0 + 0.61);
+            float mass = saturate(0.54 * core.r + 0.30 * head.r + 0.16 * head.g + 0.125);
+            // Erode after shaping and applying coverage so even a dense core
+            // has relief where the height gradient cuts through its crown.
+            float covered = (mass * envelope.x - threshold.x) / max(0.01, 1.0 - threshold.x);
+            float erosion = 0.38 * (1.0 - head.g) + 0.29 * (1.0 - puff.g) + 0.13 * (1.0 - puff.b);
+            body.x = (covered - erosion) / (1.0 - erosion);
         }
-        body.x = envelope.x * mass - threshold.x;
+        else
+        {
+            float core = CloudMass(CloudNoiseProfile == OriginalProfile ? p / 12800.0 : q / float3(7100, 16400, 7100));
+            float mass = lerp(core, lobes, 0.46);
+            float crown = smoothstep(0.32, 0.54, capH) * towerWeight;
+            [branch]
+            if (crown > 0.0)
+            {
+                // Larger round cells carry the finer lobes on the upper surface.
+                float4 head = CloudNoise(DetailPosition(p.zxy) / 4580.0 + 0.61);
+                float cap = 0.74 * head.g + 0.26 * head.b;
+                mass = lerp(mass, saturate(mass + 0.59 * (cap - 0.45) + 0.035), crown);
+            }
+            body.x = envelope.x * mass - threshold.x;
+        }
     }
     if (CloudAmounts.y > 0.0 && envelope.y > threshold.y)
     {
@@ -110,7 +137,10 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
         // horizontal tile length does not return to the same noise column.
         float3 bankUV = DetailPosition(p / float3(4900, 2690, 3980)).zxy;
         float bank = CloudMass(bankUV + 0.37);
-        body.y = envelope.y * saturate(bank + 0.48 * (lobes - 0.56)) - threshold.y;
+        if (cauliflower)
+            body.y = saturate(bank + 0.85 * (lobes - 0.56) - 0.12) + envelope.y - 1.0 - threshold.y;
+        else
+            body.y = envelope.y * saturate(bank + 0.48 * (lobes - 0.56)) - threshold.y;
     }
     float base = max(body.x, body.y);
     if (base <= 0.0)
@@ -119,11 +149,19 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     rain = CloudControl.y * smoothstep(0.28, 0.76, weather.r) * saturate(0.35 + weather.b);
 
     // Only the broadest detail band follows the volume into the light probes.
-    float meanCut = 0.072 * CloudControl.x;
+    float meanCut = (cauliflower ? 0.115 : 0.072) * CloudControl.x;
     float2 cut = meanCut;
     float shell = 1.0 - smoothstep(0.15, 0.30, base);
+    float florets = 0.0;
+    if (cauliflower)
+    {
+        // Taper into both clear air and solid cloud. Keep the condensation
+        // level flat and allow relief deeper than the thin erosion shell.
+        florets = smoothstep(0.0, 0.10, body.x) * (1.0 - smoothstep(0.28, 0.56, base))
+                * smoothstep(0.02, 0.17, h);
+    }
     [branch]
-    if (detail.x * shell > 0.0 && meanCut > 0.0)
+    if (detail.x * max(shell, florets) > 0.0 && meanCut > 0.0)
     {
         // Advect the erosion bands faster along the wind with a slightly
         // stronger upward bias, reusing the single 128^3 volume without curl warp.
@@ -132,10 +170,23 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
         q.y -= Simulation.x * 0.14;
         if (CloudDetailStrength.x > 0.0)
         {
-            float4 cells = CloudNoise(DetailPosition(q.zxy) / 1960.0);
+            float4 cells = CloudNoise(DetailPosition(q.zxy) / (cauliflower ? 970.0 : 1960.0));
             float relief = WorleyFBM(cells.gba) - 0.47;
-            relief *= lerp(1.0, -1.0, smoothstep(0.02, 0.20, h));
-            relief += 0.50 * (cells.a - 0.47) + 0.22 * (cells.b - 0.47);
+            if (cauliflower)
+            {
+                // Reuse the cluster field at 970 m and carve smaller folds
+                // with the finer octaves already fetched for the surface.
+                float buds = 0.54 * (cells.r - 0.54) + 0.36 * (cells.g - 0.47)
+                           + 0.22 * (cells.b - 0.47) + 0.13 * (puff.a - 0.47);
+                body.x += clamp(buds * CloudDetailStrength.x, -0.24, 0.17)
+                        * florets * detail.x * CloudControl.x;
+                relief *= -1.95;
+            }
+            else
+            {
+                relief *= lerp(1.0, -1.0, smoothstep(0.02, 0.20, h));
+                relief += 0.50 * (cells.a - 0.47) + 0.22 * (cells.b - 0.47);
+            }
             cut += meanCut * clamp(2.05 * relief * CloudDetailStrength.x, -0.56, 0.56) * detail.x * shell;
         }
 
@@ -168,6 +219,9 @@ float2 CloudDensity(float3 world, float height01, float3 detail, out float rain)
     float2 tower = max(0.0, (body.x - cut) * scale * 9.0);
     float2 bank = max(0.0, (body.y - cut) * scale * 6.0);
     tower *= rsqrt(1.0 + tower * tower) * CloudAmounts.x;
+    // Shorten the scattering distance inside dense lobes without thickening wisps.
+    if (cauliflower)
+        tower *= 1.0 + 1.15 * tower;
     bank *= rsqrt(1.0 + bank * bank) * CloudAmounts.y;
     return max(tower, bank * 0.68);
 }

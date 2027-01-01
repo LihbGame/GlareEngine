@@ -182,7 +182,7 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	cb.prevViewProj = valid ? mPrevViewProj : view.ViewProj;
 	cb.eye = { view.EyePosW.x, view.EyePosW.y, view.EyePosW.z, drawOcean ? 1.0f : 0.0f };
 	cb.sun = sun;
-	cb.wind = { sinf(angle), cosf(angle), s.windSpeed, s.noiseProfile == OriginalNoiseProfile ? 1.0f : 0.0f };
+	cb.wind = { sinf(angle), cosf(angle), s.windSpeed, static_cast<float>(s.noiseProfile) };
 	mWindDistance += s.windSpeed * dt;
 	mDrift.x += cb.wind.x * s.windSpeed * dt;
 	mDrift.y += cb.wind.y * s.windSpeed * dt;
@@ -381,7 +381,7 @@ void VolumetricClouds::DrawUI()
 		cloudSlider("Cirrus", amounts.w, 0, 1);
 
 		// Keep the order in sync with NoiseProfile in CloudNoiseCS.
-		static const char* noiseProfiles[] = { "Classic", "Billows", "Broken", "Original" };
+		static const char* noiseProfiles[] = { "Classic", "Billows", "Broken", "Original", "Cauliflower" };
 		ImGui::Combo("3D noise", &s.noiseProfile, noiseProfiles, IM_ARRAYSIZE(noiseProfiles));
 		ImGui::InputScalar("Noise seed", ImGuiDataType_U32, &mPendingSeed);
 		if (ImGui::Button("Apply seed"))

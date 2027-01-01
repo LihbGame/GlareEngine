@@ -73,7 +73,14 @@ void main(uint2 pixel : SV_DispatchThreadID)
             float3 limit = 0.10 + 0.21 * stable + 0.38 * color.rgb;
             float3 delta = abs(history.rgb - color.rgb) / limit;
             float bound = max(1.0, max(delta.r, max(delta.g, delta.b)));
-            color = lerp(color, history, confidence * (0.42 + 0.33 * stable) / bound);
+            float accumulation = 0.42 + 0.33 * stable;
+            if (CloudNoiseProfile == CauliflowerProfile && CloudAmounts.x > 0.0)
+            {
+                // Integrate more light samples on steady, opaque faces only.
+                float solid = 1.0 - smoothstep(0.02, 0.18, max(color.a, history.a));
+                accumulation += 0.14 * solid * stable;
+            }
+            color = lerp(color, history, confidence * accumulation / bound);
         }
     }
     Current[pixel] = color;

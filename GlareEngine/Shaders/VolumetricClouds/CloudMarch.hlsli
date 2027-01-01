@@ -89,6 +89,8 @@ float2 SunOpticalDepth(float3 p, float h, bool coarse, float relief, float phase
         // Resolve medium-scale relief locally, without projecting wisps
         // through the cloud or casting sub-step shadows in the distance.
         float local = i == 0 ? relief : 0.0;
+        if (CloudNoiseProfile == CauliflowerProfile && CloudAmounts.x > 0.0 && i == 1)
+            local = relief * (1.0 - smoothstep(90.0, 230.0, t));
         float density = CloudDensity(samplePos, sampleH, float3(local, 0.0, 0.0), rain).x;
         // The entire stratum is unlikely to have the point density.
         // Bound its influence smoothly while keeping local extinction intact.

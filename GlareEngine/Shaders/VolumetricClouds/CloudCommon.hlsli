@@ -10,7 +10,7 @@ cbuffer CloudConstants : register(b0)
     float4 Eye;          // Camera position, ocean background enabled
     float4 Sun;          // Direction to light, intensity
     float3 Wind;         // Horizontal direction and speed
-    float OriginalNoise; // R already includes the cellular term
+    float CloudNoiseProfile; // Same index as NoiseProfile in CloudNoiseCS
     float4 Simulation;   // Integrated wind travel, time step, far clip depth, haze
     float4 CloudShape;   // Coverage, extinction scale, base, thickness
     float4 CloudControl; // Erosion, rain, step budget, scene depth available
