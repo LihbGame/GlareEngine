@@ -4,7 +4,7 @@ GameDemo 的 Ocean 和 Terrain 默认开启。其他光栅场景在场景对象�
 
 ## 花菜型积云
 
-在 Ocean 场景中打开 **Volumetric clouds → 3D noise → Cauliflower**。先选 **Weather → Towering cumulus**，将太阳仰角调到 38°，在控制台输入 `cloudcam tower`。可以勾选 **Pause**，在 **Cauliflower** 与默认的 **Original** 之间切换。要换一组云团，点击 **New noise**，天气分布也会改变。
+在 Ocean 场景中打开 **Volumetric clouds → 3D noise → Cauliflower**。先选 **Weather → Towering cumulus**，在 **Time of Day** 选择 **Noon**，将 **Noon elevation** 设到 38°，在控制台输入 `cloudcam tower`。可以勾选 **Pause**，在 **Cauliflower** 与默认的 **Original** 之间切换。要换一组云团，点击 **New noise**，天气分布也会改变。
 
 | 浓积云 · 上一版 Cauliflower | 浓积云 · 当前 Cauliflower |
 | --- | --- |
@@ -109,7 +109,7 @@ GameDemo 的 Ocean 和 Terrain 默认开启。其他光栅场景在场景对象�
 
 ## 按参考图预览
 
-Ocean 场景打开 **Volumetric clouds → Weather** 切换天气。用控制台命令切换视角，在 Ocean 面板调太阳仰角。下表为单纹理改动前的参考画面，使用 Billows、种子 0、Natural、太阳方位角 16°。云随风移动，重新进入场景或点击 **Reset clouds** 后再选天气可从初始风位移观察。输入 `resetcam` 回到海面。
+Ocean 场景打开 **Volumetric clouds → Weather** 切换天气。用控制台命令切换视角，在 [Time of Day](../Atmosphere/README.md) 面板调时间和太阳轨道。下表为单纹理改动前的参考画面，使用 Billows、种子 0、Natural、太阳方位角 16°。云随风移动，重新进入场景或点击 **Reset clouds** 后再选天气可从初始风位移观察。输入 `resetcam` 回到海面。
 
 | 预览 | Weather | 控制台 | 太阳仰角 |
 | --- | --- | --- | --- |
@@ -229,9 +229,9 @@ Powder effect 默认 1。Sunset color、Iridescence 和 Rim glow 范围为 0 至
 
 Ocean 先生成反射和云影，再绘制海面并写深度，最后计算并合成可见云层。相机飞到云层上方后，海面反射依然从海平面向上采样。低于云底的海面和地形不会截断云层，此时仍使用逐帧抖动与历史重投影。海面网格以外的水色按平均辐亮度估算，仅用于海洋背景。
 
-场景初始化时调用 `scene->EnableVolumetricClouds();`。传入 `false` 可恢复原场景天空，海洋回退到无云解析天空。通用入口位于 `GraphicEffects/VolumetricClouds`，着色器位于 `Shaders/VolumetricClouds`。
+场景初始化时调用 `scene->EnableVolumetricClouds();`。传入 `false` 时，海洋与地形保留无云大气，其他场景恢复原场景天空。通用入口位于 `GraphicEffects/VolumetricClouds`，着色器位于 `Shaders/VolumetricClouds`。
 
-- 普通场景使用首个方向光，方向取反并归一化，按室外预设的光强标定。合成时用解析天空替换背景，保留原场景 IBL 烘焙。海洋传入自身的太阳方向和强度，并请求反射与云影。
+- 开启动态天空的场景使用 TOD 主光。海洋与湖泊共享天空视图、空气透视与天体参数，按需请求反射与云影。夜间云量由 **Night coverage scale** 调节，设为 1 可保持昼夜覆盖率一致。
 - `CloudNoiseCS` 仅在默认 DDS 缺失/格式不符、切换噪声模式或应用不同种子时写入一张 128³ 体噪声和一张 512² 天气图，合计 9 MiB。重载或生成时复用原资源并重置时域历史。主视图 t0 和 t1 为体噪声与天气图，t2 和 t3 为历史与场景深度。
 - Original 的 R 通道已经混合 Perlin 和 Worley，Classic、Billows 和 Broken 使用 Worley 调整 Perlin FBM 的重映射下限，Cauliflower 用成簇的球体并集调整下限。GBA 保存三档反相 Worley。采样时用 0.625、0.25、0.125 加权三个频段，扩展云边并保留高密度核心。局部云量由天气图和手动覆盖率控制，先根据垂直剖面排除空样本，再按距离和步长复用同一张体噪声的不同周期进行侵蚀。主体纹理的 RG 也用于虹彩变化。
 - 天气图 RGBA 分别存储覆盖、云型、降水倾向和局部变化。高积云也使用 Worley 细节，卷云由沿风向拉伸的多尺度二维天气噪声构成。
@@ -247,7 +247,7 @@ Ocean 先生成反射和云影，再绘制海面并写深度，最后计算并�
 
 ## 大气与色带
 
-CloudAtmosphere.hlsli 使用以千米为单位的球形大气，分开计算分子瑞利散射与气溶胶米氏散射，尺度高度分别为 8 km 和 1.2 km。太阳光路用曲率修正的光学柱近似，主天空沿视线分 16 段积分，米氏相函数用 Cornette-Shanks 近似。云前空气按可见性加权距离再积分。云内水滴相函数单独计算。晴空高阶散射用经验环境项近似，未做完整的光谱 Mie 求解或高阶大气查找表。可对照 [Hillaire 2020](https://doi.org/10.1111/cgf.14050)。
+`CloudAtmosphere.hlsli` 从[大气模块](../Atmosphere/README.md)读取透射率、天空视图和空气透视。晴空多次散射由预计算表近似，云前空气按可见性加权距离查询。云内水滴相函数单独计算。可对照 [Hillaire 2020](https://doi.org/10.1111/cgf.14050)。
 
 主颜色、后处理和升频输出在设备支持两种所需的 typed UAV 读取时使用 RGBA16F。引擎的旧路径保留 R11G11B10。泛光和 IBL 立方体保持原有紧凑格式。HDR 和 SDR 输出均在写入 10 位交换链前添加半个码值范围的空间抖动。颜色格式和显示抖动属于引擎共享路径，对其他场景也生效。
 

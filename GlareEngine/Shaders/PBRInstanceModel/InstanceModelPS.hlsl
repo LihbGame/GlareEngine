@@ -43,7 +43,7 @@ float4 main(PosNorTanTexOut pin) : SV_Target
     float3 PrefilteredColor = gCubeMaps[gBakingPreFilteredEnvIndex].SampleLevel(gSamplerLinearClamp, reflect(-toEyeW, bumpedNormalW), Roughness*MaxReflectionLod).xyz;
     float2 BRDF = gSRVMap[gBakingIntegrationBRDFIndex].Sample(gSamplerLinearClamp, float2(NdotV, Roughness)).xy;
     float3 Specular = PrefilteredColor*(F * BRDF.x + BRDF.y);
-    float4 ambient = float4((kD * Diffuse.rgb + Specular) * AO, 1.0f);
+    float4 ambient = float4((kD * Diffuse.rgb + Specular) * AO * gAmbientLight.w, 1.0f);
 
     Material mat = { diffuseAlbedo, matData.mFresnelR0, Roughness, Metallic, AO };
 // Only the first light casts a shadow.

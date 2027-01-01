@@ -1,17 +1,22 @@
-#include "CloudCommon.hlsli"
+#include "SkyComposite.hlsli"
 
-Texture2D<float4> CloudView : register(t0);
 Texture2D<float> SceneDepth : register(t1);
 
 float4 main(float4 position : SV_Position, float3 ray : TEXCOORD0) : SV_Target
 {
     int3 coord = int3(position.xy, 0);
-    float4 cloud = CloudView.Load(coord);
-    if (CloudControl.w > 0.0 && SceneDepth.Load(coord) != Simulation.z)
+    float depth = SceneDepth.Load(coord);
+    if (depth == Simulation.z)
+        return CompositeSky(coord.xy, ray);
+
+    float4 cloud = float4(0, 0, 0, 1);
+    if (CloudControl.z > 0.0)
+        cloud = CloudView.Load(coord);
+    // The ocean already applies perspective at its displaced surface.
+    if (Eye.w > 0.0)
         return float4(cloud.rgb, 1.0 - cloud.a);
 
-    float3 direction = normalize(ray);
-    float3 clearSky = Eye.w > 0.0 ? OceanBackground(direction, Sun, Eye.y)
-                                  : SkyRadiance(direction, false, Sun, Eye.y);
-    return float4(clearSky * cloud.a + cloud.rgb, 1.0);
+    uint width, height;
+    SceneDepth.GetDimensions(width, height);
+    return CompositeSurface(position.xy / float2(width, height), depth, ray, cloud);
 }

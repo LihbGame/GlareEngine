@@ -5,6 +5,7 @@
 #include "SamplerManager.h"
 
 #include "Sky/Sky.h"
+#include "Atmosphere/Atmosphere.h"
 #include "Shadow/ShadowMap.h"
 #include "Terrain/Terrain.h"
 #include "GI/IBL.h"
@@ -72,6 +73,7 @@ namespace GlareEngine
 		if (s_Initialized)
 			return;
 
+		Atmosphere::LoadCelestialTextures(CommandList);
 		Lighting::InitializeResources(camera);
 		ScreenProcessing::Initialize(CommandList);
 		SSAO::Initialize();

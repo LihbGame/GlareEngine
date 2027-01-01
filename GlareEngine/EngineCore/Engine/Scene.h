@@ -111,6 +111,8 @@ public:
 	bool IsMSAA = false;
 	bool UseTerrainShadowProfile = false;
 private:
+	bool UsesTimeOfDay() const;
+	void UpdateLighting(float deltaSeconds);
 	void UpdateMainConstantBuffer(float DeltaTime);
 	void RenderClouds(GraphicsContext& context, bool msaa);
 	void RenderLake(GraphicsContext& context);
@@ -137,6 +139,7 @@ private:
 	IBL mIBLGI;
 
 	//scene lights
+	int mSceneLightCount = 0;
 	DirectionalLight mSceneLights[MAX_DIRECTIONAL_LIGHTS];
 
 	RootSignature* m_pRootSignature;

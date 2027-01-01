@@ -59,9 +59,6 @@ private:
 		float glints = 1.0f;
 		float windGusts = 0.75f;
 		float haze = 1.0f;
-		float azimuth = 16.0f;
-		float elevation = 10.5f;
-		float intensity = 1.0f;
 	} mSettings;
 
 	float mTime = 0;

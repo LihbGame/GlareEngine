@@ -19,10 +19,6 @@ cbuffer OceanConstants : register(b0)
     float4 Spectrum;    // fetchKm, swellFactor, crossSwellWeight, crossSwellAngleRad
     float4 Appearance;  // glintStrength, gustStrength, waterType [0..3], asymmetry
     float4 Jitter;      // curJitter.xy, prevJitter.xy
-    float4 SkyZenith;   // legacy clear-sky samples kept for Lake compatibility
-    float4 SkySunward;
-    float4 SkyAntiSun;
-    float4 SkyCross;
 };
 
 static const float TrailExtent = OceanTrailResolution * OceanTrailSpacing;

@@ -24,7 +24,7 @@ OceanSkyOutput main(float4 position : SV_Position, float3 ray : TEXCOORD0)
     // When volumetric clouds are active, clouds composite the sky later; still output sky motion vectors.
     output.color = Simulation.z > 0.0
         ? float4(0.0, 0.0, 0.0, 1.0)
-        : float4(OceanBackground(dir, Sun, Eye.y) * Optics.w, 1.0);
+        : float4((dir.y < 0.0 ? OceanBackground(dir, Sun, Eye.y) : SkyRadiance(dir, false)) * Optics.w, 1.0);
     output.motionVector = mv;
     return output;
 }

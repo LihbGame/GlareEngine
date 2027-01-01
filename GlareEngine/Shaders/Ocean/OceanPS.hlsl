@@ -17,7 +17,6 @@ SamplerState OceanSampler : register(s0);
 SamplerState CloudClamp : register(s1);
 
 static const float PiOcean = 3.14159265;
-static const float SunAngularRadius = 0.00465; // ~0.266 deg solar half-angle
 
 struct OceanPSOutput
 {
@@ -54,7 +53,7 @@ float SunGlitterIso(float3 n, float3 v, float alpha)
     float nv = max(dot(n, v), 0.001);
     float nl = saturate(dot(n, Sun.xyz));
     float nh = saturate(dot(n, h));
-    float a2 = alpha * alpha;
+    float a2 = alpha * alpha + WaterLightVariance();
     float3 nhCross = cross(n, h);
     float d = dot(nhCross, nhCross) + nh * nh * a2;
     float distribution = a2 / max(PiOcean * d * d, 1e-8);
@@ -593,12 +592,13 @@ OceanPSOutput main(OceanVertex input)
     T = normalize(T - n * dot(T, n));
     float3 B = cross(n, T);
 
-    // Fold screen-space macro curvature variance + finite sun disc angular radius into GGX roughness.
+    // Combine unresolved waves with screen-space curvature before broadening the direct highlight.
     float geomVar = min(0.014, (dot(ddx_fine(n), ddx_fine(n)) + dot(ddy_fine(n), ddy_fine(n))) * 0.085);
-    float baseA2 = 0.018 * 0.018 + SunAngularRadius * SunAngularRadius + geomVar;
-    float ax = sqrt(clamp(1.65 * lam1 + baseA2, 0.018 * 0.018, 0.82 * 0.82));
-    float ay = sqrt(clamp(1.65 * lam2 + baseA2, 0.018 * 0.018, 0.82 * 0.82));
-    float alphaEff = sqrt(0.5 * (ax * ax + ay * ay));
+    float baseA2 = 0.018 * 0.018 + geomVar;
+    float2 slopeVariance = clamp(1.65 * float2(lam1, lam2) + baseA2, 0.018 * 0.018, 0.82 * 0.82);
+    float alphaEff = sqrt(0.5 * (slopeVariance.x + slopeVariance.y));
+    float ax = sqrt(slopeVariance.x + WaterLightVariance());
+    float ay = sqrt(slopeVariance.y + WaterLightVariance());
 
     float visibility = WaveVisibility(p, input.world, distanceToEye);
     float macroY = Displacement[0].SampleLevel(OceanSampler, uv0, 0).y
@@ -682,25 +682,24 @@ OceanPSOutput main(OceanVertex input)
     float opticalAlpha = foam * lerp(0.78, 1.0, smoothstep(0.08, 0.50, foamThickness));
     radiance = lerp(radiance, foamColor, opticalAlpha);
 
-    // Above the marine haze layer, use the same finite air path as the clouds.
+    // Near the water, the dense marine layer dominates the optical path.
+    // Reuse the horizon sample instead of also integrating the clear air.
     float aerialWeight = smoothstep(40.0, 900.0, Eye.y);
-    float mu = dot(-v, Sun.xyz);
     float3 surface = radiance;
     if (aerialWeight < 1.0)
     {
         float haze = 1.0 - exp2(-distanceToEye * 0.00073 * Optics.z);
-        surface = lerp(radiance, HorizonRadiance(mu, Sun) * Optics.w, haze);
+        float3 horizon = float3(-v.x, 0.0, -v.z);
+        surface = lerp(radiance, SampleSkyView(horizon) * Optics.w, haze);
     }
+    [branch]
     if (aerialWeight > 0.0)
     {
         float3 transmission;
-        float3 air = IntegrateAir(-v.y, mu, Eye.y * 0.001, distanceToEye * 0.001 * Optics.z,
-                                  Sun, 8, transmission);
+        float3 air = AerialPerspective(-v, distanceToEye * 0.001 * Optics.z, transmission);
         float unresolved = smoothstep(800.0, 4000.0, Eye.y) * smoothstep(0.4, 2.5, footprint);
         float3 meanWater = OpenWater(Sun) * (0.58 + 0.42 * cloudVisibility);
         float3 aerial = lerp(radiance, meanWater, 0.88 * unresolved) * transmission + air * Optics.w;
-
-        // Match the background behind the outer rings of the finite ocean mesh.
         float edge = smoothstep(0.65 * Grid.z, Grid.z, length(viewDelta.xz));
         if (edge > 0.0)
             aerial = lerp(aerial, OceanBackground(-v, Sun, Eye.y) * Optics.w, edge);

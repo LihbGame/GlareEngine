@@ -4,6 +4,14 @@
 #include "OceanCommon.hlsli"
 #include "../VolumetricClouds/CloudAtmosphere.hlsli"
 
+// Broaden only the direct highlight with the angular size of the active light.
+// The surface roughness used for reflections stays continuous at twilight.
+float WaterLightVariance()
+{
+    float radius = Solar.y >= 0.0 ? Discs.x : Discs.y;
+    return radius * radius;
+}
+
 // Hash the four corners together. No wrapping noise tile is needed for foam.
 float OceanNoise(float2 p)
 {

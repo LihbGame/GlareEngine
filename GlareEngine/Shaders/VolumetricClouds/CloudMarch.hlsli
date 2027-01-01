@@ -120,6 +120,13 @@ float SunsetAmount()
     return strength / (0.65 + 0.675 * strength);
 }
 
+float3 CloudAmbientScale()
+{
+    float daylight = smoothstep(-0.13, 0.12, Solar.y) * Solar.w;
+    float3 dusk = lerp(float3(1.0, 0.58, 0.49), 1.0, smoothstep(-0.06, 0.15, Solar.y));
+    return dusk * daylight + float3(0.44, 0.61, 1.0) * (0.009 * NightSky.x + Lunar.w * 0.56);
+}
+
 float3 CloudSource(float3 ambient, float3 direct, float h, float tau, float mu)
 {
     float sunset = SunsetAmount();
@@ -182,13 +189,13 @@ float3 CloudLighting(float skyAccess, float h, float rain, float2 lightDepth, fl
     float3 ambient = lerp(float3(0.135, 0.166, 0.211), float3(0.36, 0.425, 0.51), skyAccess);
     ambient *= 0.78 + 0.22 * smoothstep(0.02, 0.5, h);
     float altitudeKm = (CloudShape.z + h * CloudShape.w) * 0.001;
-    float3 sunT = SunTransmittance(exp(-altitudeKm / ScaleHeight), max(0.0, Sun.y));
+    float3 sunT = KeyTransmission(altitudeKm, Sun.y);
     float bounce = 0.115 * exp(-0.07 * tau) * (1.0 - exp(-0.7 * tau));
     ambient += sunT * (Sun.w * upperSun * bounce);
     // Soften the narrow forward peak without clipping the solar disc.
     direct /= 1.0 + 0.18 * direct;
     float3 sunlight = sunT * Sun.w * (0.54 + 0.06 * Sun.y);
-    return CloudSource(ambient * (0.28 + 0.72 * saturate(Sun.w)), sunlight * direct * upperSun,
+    return CloudSource(ambient * CloudAmbientScale(), sunlight * direct * upperSun,
                        h, tau, mu) * (1.0 - 0.39 * rain);
 }
 
@@ -235,9 +242,9 @@ void TraceUpper(float3 ray, float2 interval, bool high, int steps, float jitter,
 {
     float2 layer = UpperLayer(high);
     float dt = (interval.y - interval.x) / steps;
-    float3 sunT = SunTransmittance(exp(-layer.x * 0.001 / ScaleHeight), max(0.0, Sun.y));
+    float3 sunT = KeyTransmission(layer.x * 0.001, Sun.y);
     float3 sunlight = sunT * Sun.w * (0.56 + 0.36 * Sun.y);
-    float3 skylight = float3(0.32, 0.415, 0.56) * (0.28 + 0.72 * saturate(Sun.w));
+    float3 skylight = float3(0.32, 0.415, 0.56) * CloudAmbientScale();
     [loop]
     for (int i = 0; i < steps; ++i)
     {
@@ -404,8 +411,7 @@ float4 TraceCloud(float3 ray, float2 jitter, bool reflection, out float2 moments
         cloud.rgb = Iridescence(cloud.rgb, cloud.a, mu, anchor);
         float3 transmission;
         float pathKm = distance * 0.001 * Simulation.w * (1.0 + 0.55 * smoothstep(6000.0, 32000.0, distance));
-        float3 air = IntegrateAir(ray.y, mu, max(0.0, Eye.y * 0.001), pathKm, Sun,
-                                  reflection ? 4 : 8, transmission);
+        float3 air = AerialPerspective(ray, pathKm, transmission);
         cloud.rgb = cloud.rgb * transmission + air * (1.0 - cloud.a);
     }
     else

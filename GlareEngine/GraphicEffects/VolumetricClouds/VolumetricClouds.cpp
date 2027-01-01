@@ -11,6 +11,7 @@
 #include "CompiledShaders/CloudEnvironmentCS.h"
 #include "CompiledShaders/CloudSkyVS.h"
 #include "CompiledShaders/CloudSkyPS.h"
+#include "CompiledShaders/CloudSkyMSAAPS.h"
 
 using namespace GlareEngine;
 using namespace DirectX;
@@ -69,31 +70,36 @@ void VolumetricClouds::Initialize()
 	mNoisePSO.SetComputeShader(g_pCloudNoiseCS, sizeof(g_pCloudNoiseCS));
 	mNoisePSO.Finalize();
 
-	mTraceRS.Reset(3, 2);
+	mTraceRS.Reset(5, 4);
 	mTraceRS[0].InitAsConstantBuffer(0);
 	mTraceRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 4);
 	mTraceRS[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 1);
 	mTraceRS.InitStaticSampler(0, SamplerLinearWrapDesc);
 	mTraceRS.InitStaticSampler(1, SamplerLinearClampDesc);
+	Atmosphere::AddBindings(mTraceRS, 3);
 	mTraceRS.Finalize(L"Cloud trace");
 	mTracePSO.SetRootSignature(mTraceRS);
 	mTracePSO.SetComputeShader(g_pCloudTraceCS, sizeof(g_pCloudTraceCS));
 	mTracePSO.Finalize();
 
-	mSkyRS.Reset(2);
+	mSkyRS.Reset(4, 2);
 	mSkyRS[0].InitAsConstantBuffer(0);
 	mSkyRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 2);
+	Atmosphere::AddBindings(mSkyRS, 2);
 	mSkyRS.Finalize(L"Cloud sky", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 	auto initSky = [this](GraphicsPSO& pso, bool msaa)
 	{
 		pso.SetRootSignature(mSkyRS);
 		pso.SetBlendState(BlendPreMultiplied);
 		pso.SetRasterizerState(RasterizerTwoSided);
-		pso.SetDepthStencilState(msaa ? DepthStateTestEqual : DepthStateDisabled);
+		pso.SetDepthStencilState(DepthStateDisabled);
 		pso.SetPrimitiveTopologyType(D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE);
 		pso.SetRenderTargetFormat(DefaultHDRColorFormat, DXGI_FORMAT_D32_FLOAT, msaa ? MSAACOUNT : 1);
 		pso.SetVertexShader(g_pCloudSkyVS, sizeof(g_pCloudSkyVS));
-		pso.SetPixelShader(g_pCloudSkyPS, sizeof(g_pCloudSkyPS));
+		if (msaa)
+			pso.SetPixelShader(g_pCloudSkyMSAAPS, sizeof(g_pCloudSkyMSAAPS));
+		else
+			pso.SetPixelShader(g_pCloudSkyPS, sizeof(g_pCloudSkyPS));
 		pso.Finalize();
 	};
 	initSky(mSkyPSO, false);
@@ -132,11 +138,12 @@ void VolumetricClouds::BakeNoise(ComputeContext& compute)
 
 void VolumetricClouds::InitializeEnvironment()
 {
-	mEnvironmentRS.Reset(3, 1);
+	mEnvironmentRS.Reset(5, 3);
 	mEnvironmentRS[0].InitAsConstantBuffer(0);
 	mEnvironmentRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 2);
 	mEnvironmentRS[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 2);
 	mEnvironmentRS.InitStaticSampler(0, SamplerLinearWrapDesc);
+	Atmosphere::AddBindings(mEnvironmentRS, 3);
 	mEnvironmentRS.Finalize(L"Cloud environment");
 	mEnvironmentPSO.SetRootSignature(mEnvironmentRS);
 	mEnvironmentPSO.SetComputeShader(g_pCloudEnvironmentCS, sizeof(g_pCloudEnvironmentCS));
@@ -148,19 +155,17 @@ void VolumetricClouds::InitializeEnvironment()
 void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& view, const XMFLOAT4& sun,
 	bool environment, bool msaa, const std::function<void()>& drawOcean)
 {
-	if (!Enabled)
-		return;
-
 	auto& compute = context.GetComputeContext();
+	Sky.Prepare(compute, view);
 	const bool firstBake = !mNoise.GetWidth();
 	if (firstBake)
 		Initialize();
-	if (firstBake || mBakedSeed != mSettings.noiseSeed || mBakedProfile != mSettings.noiseProfile)
+	if (Enabled && (firstBake || mBakedSeed != mSettings.noiseSeed || mBakedProfile != mSettings.noiseProfile))
 		BakeNoise(compute);
 
 	const uint32_t width = g_SceneColorBuffer.GetWidth();
 	const uint32_t height = g_SceneColorBuffer.GetHeight();
-	if (width != mViewSize.x || height != mViewSize.y)
+	if (Enabled && (width != mViewSize.x || height != mViewSize.y))
 	{
 		// The scene buffer resize has already drained the graphics queue.
 		mHistory[0].Create(L"Cloud history A", width, height, 1, CloudFormat);
@@ -192,71 +197,83 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	mDrift.w += (cb.wind.y - mDrift.w) * turn;
 	cb.drift = mDrift;
 	cb.simulation = { mWindDistance, dt, REVERSE_Z ? 0.0f : 1.0f, s.haze };
-	cb.shape = { s.coverage, s.density, s.base, s.thickness };
-	cb.control = { s.erosion, s.rain, static_cast<float>(s.steps), msaa ? 0.0f : 1.0f };
+	const float coverage = s.coverage * std::lerp(1.0f, s.nightCoverage, TimeOfDay::Get().State().night.x);
+	cb.shape = { coverage, s.density, s.base, s.thickness };
+	cb.control = { s.erosion, s.rain, Enabled ? static_cast<float>(s.steps) : 0.0f, msaa ? 0.0f : 1.0f };
 	cb.frame = { static_cast<float>(frame % 1024), valid ? 1.0f : 0.0f, s.bodyDetail, s.edgeDetail };
 	cb.cloudAmounts = s.cloudAmounts;
 	cb.cloudLook = s.cloudLook;
 
-	auto& history = mHistory[(frame & 1) ^ 1];
-	auto& current = mHistory[frame & 1];
 	const auto depthSRV = msaa ? mWeather.GetSRV() : g_SceneDepthBuffer.GetDepthSRV();
-	D3D12_CPU_DESCRIPTOR_HANDLE inputs[] = { mNoise.GetSRV(), mWeather.GetSRV(), history.GetSRV(), depthSRV };
-	if (environment)
+	auto cloudSRV = mWeather.GetSRV();
+	if (Enabled)
 	{
-		if (!mReflection.GetWidth())
-			InitializeEnvironment();
-		compute.PIXBeginEvent(L"Cloud reflection and shadow");
-		compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		compute.SetRootSignature(mEnvironmentRS);
-		compute.SetPipelineState(mEnvironmentPSO);
-		// The ocean reflects the sky above the water, even when the camera
-		// has climbed through the cloud deck. Keep the view CB unchanged.
-		auto environmentCB = cb;
+		compute.TransitionResource(mWeather, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		auto& history = mHistory[(frame & 1) ^ 1];
+		auto& current = mHistory[frame & 1];
+		D3D12_CPU_DESCRIPTOR_HANDLE inputs[] = { mNoise.GetSRV(), mWeather.GetSRV(), history.GetSRV(), depthSRV };
+		if (environment)
+		{
+			if (!mReflection.GetWidth())
+				InitializeEnvironment();
+			compute.PIXBeginEvent(L"Cloud reflection and shadow");
+			compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			compute.SetRootSignature(mEnvironmentRS);
+			Sky.Bind(compute, 3, static_cast<bool>(drawOcean));
+			compute.SetPipelineState(mEnvironmentPSO);
+			// The ocean reflects the sky above the water, even when the camera
+			// has climbed through the cloud deck. Keep the view CB unchanged.
+			auto environmentCB = cb;
+			if (drawOcean)
+				environmentCB.eye.y = 0.0f;
+			compute.SetDynamicConstantBufferView(0, sizeof(environmentCB), &environmentCB);
+			compute.SetDynamicDescriptors(1, 0, 2, inputs);
+			D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mReflection.GetUAV(), mShadow.GetUAV() };
+			compute.SetDynamicDescriptors(2, 0, 2, outputs);
+			compute.Dispatch2D(EnvironmentSize, EnvironmentSize, 8, 8);
+			compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			compute.PIXEndEvent();
+		}
+
 		if (drawOcean)
-			environmentCB.eye.y = 0.0f;
-		compute.SetDynamicConstantBufferView(0, sizeof(environmentCB), &environmentCB);
-		compute.SetDynamicDescriptors(1, 0, 2, inputs);
-		D3D12_CPU_DESCRIPTOR_HANDLE outputs[] = { mReflection.GetUAV(), mShadow.GetUAV() };
-		compute.SetDynamicDescriptors(2, 0, 2, outputs);
-		compute.Dispatch2D(EnvironmentSize, EnvironmentSize, 8, 8);
-		compute.TransitionResource(mReflection, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-		compute.TransitionResource(mShadow, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+			drawOcean();
+
+		compute.PIXBeginEvent(L"Cloud ray march and reprojection");
+		if (!msaa)
+			compute.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		compute.TransitionResource(current, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		compute.SetRootSignature(mTraceRS);
+		Sky.Bind(compute, 3);
+		compute.SetPipelineState(mTracePSO);
+		compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
+		compute.SetDynamicDescriptors(1, 0, _countof(inputs), inputs);
+		compute.SetDynamicDescriptor(2, 0, current.GetUAV());
+		compute.Dispatch2D(current.GetWidth(), current.GetHeight(), 8, 8);
+		compute.TransitionResource(current, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 		compute.PIXEndEvent();
+		cloudSRV = current.GetSRV();
 	}
-
-	if (drawOcean)
-		drawOcean();
-
-	compute.PIXBeginEvent(L"Cloud ray march and reprojection");
-	if (!msaa)
-		compute.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	compute.TransitionResource(history, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	compute.TransitionResource(current, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	compute.SetRootSignature(mTraceRS);
-	compute.SetPipelineState(mTracePSO);
-	compute.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
-	compute.SetDynamicDescriptors(1, 0, _countof(inputs), inputs);
-	compute.SetDynamicDescriptor(2, 0, current.GetUAV());
-	compute.Dispatch2D(current.GetWidth(), current.GetHeight(), 8, 8);
-	compute.TransitionResource(current, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-	compute.PIXEndEvent();
+	else
+	{
+		context.TransitionResource(mWeather, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	}
 
 	context.PIXBeginEvent(L"Cloud sky");
 	context.SetRootSignature(mSkyRS);
+	Sky.Bind(context, 2);
 	context.SetPipelineState(msaa ? mSkyMSAA : mSkyPSO);
 	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
-	// Single-sample geometry can cut through the volume. MSAA tests each
-	// background sample against the far plane using the hardware DSV.
+	// The MSAA variant reads depth per sample to preserve terrain silhouettes.
 	auto& target = msaa ? g_SceneMSAAColorBuffer : g_SceneColorBuffer;
 	auto& depth = msaa ? g_SceneMSAADepthBuffer : g_SceneDepthBuffer;
 	context.TransitionResource(target, D3D12_RESOURCE_STATE_RENDER_TARGET);
-	context.TransitionResource(depth, msaa ? D3D12_RESOURCE_STATE_DEPTH_READ :
-		D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, true);
+	context.TransitionResource(depth, D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, true);
 	context.SetRenderTarget(target.GetRTV(), depth.GetDSV_DepthReadOnly());
 	context.SetViewportAndScissor(0, 0, width, height);
-	D3D12_CPU_DESCRIPTOR_HANDLE skyInputs[] = { current.GetSRV(), msaa ? current.GetSRV() : depthSRV };
+	D3D12_CPU_DESCRIPTOR_HANDLE skyInputs[] = { cloudSRV, depth.GetDepthSRV() };
 	context.SetDynamicDescriptors(1, 0, _countof(skyInputs), skyInputs);
 	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	context.Draw(3);
@@ -264,7 +281,7 @@ void VolumetricClouds::Render(GraphicsContext& context, const MainConstants& vie
 	mPrevViewProj = view.ViewProj;
 	mPrevSun = sun;
 	mNextFrame = frame + 1;
-	mReset = false;
+	mReset = !Enabled;
 }
 
 void VolumetricClouds::DrawUI()
@@ -337,6 +354,7 @@ void VolumetricClouds::DrawUI()
 			ImGui::EndCombo();
 		}
 		cloudSlider("Coverage", s.coverage, 0, 1);
+		cloudSlider("Night coverage scale", s.nightCoverage, 0, 1);
 		cloudSlider("Density", s.density, 0, 3);
 
 		struct Preset

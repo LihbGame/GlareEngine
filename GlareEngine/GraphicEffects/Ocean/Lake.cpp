@@ -1,5 +1,6 @@
 #include "Lake.h"
 #include "VolumetricClouds/VolumetricClouds.h"
+#include "Atmosphere/TimeOfDay.h"
 #include "Ocean/OceanConfig.hlsli"
 #include "Graphics/BufferManager.h"
 #include "Graphics/SamplerManager.h"
@@ -21,61 +22,6 @@ namespace
 	constexpr uint32_t LakeSectors = 256;
 	constexpr uint32_t LakeRings = 256;
 	constexpr uint32_t LakeResolution = OceanResolution;
-	constexpr float LakeSkyRingY = 0.22f;
-	constexpr float LakeSkyRingCos = 0.97549987f;
-
-	// Match CloudAtmosphere.hlsli so lake ambient stays consistent with sky and clouds.
-	XMFLOAT4 IntegrateLakeClearSky(float rayY, float mu, float eyeKm, const XMFLOAT4& sun)
-	{
-		constexpr float RayleighBeta[3] = { 0.005802f, 0.013558f, 0.033100f };
-		constexpr float AerosolScale = 0.42f;
-		constexpr float MieBeta = 0.003996f * AerosolScale;
-		constexpr float MieExtinction = MieBeta + 0.000444f * AerosolScale;
-		constexpr float ScaleHeight[2] = { 8.0f, 1.2f };
-		constexpr float EarthKm = 6360.0f;
-		constexpr float DiffuseFill[3] = { 0.004f, 0.010f, 0.027f };
-
-		const float y = (std::max)(rayY, 0.0f);
-		const float b = (EarthKm + eyeKm) * y;
-		const float c = (std::max)(0.0f, (60.0f - eyeKm) * (2.0f * EarthKm + 60.0f + eyeKm));
-		const float span = (std::min)(1000.0f, c / (std::max)(0.001f, sqrtf(b * b + c) + b));
-		constexpr float g = 0.78f;
-		const float d = (std::max)(0.001f, 1.0f + g * g - 2.0f * g * mu);
-		const float phaseR = 0.0596831f * (1.0f + mu * mu);
-		const float phaseM = phaseR * (2.0f * (1.0f - g * g) / (2.0f + g * g)) / (d * sqrtf(d));
-
-		float radiance[3] = { 0.0f, 0.0f, 0.0f };
-		float transmittance[3] = { 1.0f, 1.0f, 1.0f };
-		float last = 0.0f;
-		constexpr int Steps = 12;
-		for (int i = 0; i < Steps; ++i)
-		{
-			const float u = static_cast<float>(i + 1) / Steps;
-			const float end = span * u * u;
-			const float t = 0.5f * (last + end);
-			const float h = (std::max)(0.0f, eyeKm + t * (rayY + t * (1.0f - y * y) / (2.0f * EarthKm)));
-			const float densityR = expf(-h / ScaleHeight[0]);
-			const float densityM = expf(-h / ScaleHeight[1]);
-			const float localSunY = (std::max)(0.0f, sun.y + t * (mu - y * sun.y) / EarthKm);
-			const float colR = densityR * ScaleHeight[0] / sqrtf(localSunY * localSunY + 0.63662f * ScaleHeight[0] / EarthKm);
-			const float colM = densityM * ScaleHeight[1] / sqrtf(localSunY * localSunY + 0.63662f * ScaleHeight[1] / EarthKm);
-			const float stepLen = end - last;
-			for (int k = 0; k < 3; ++k)
-			{
-				const float sunLight = expf(-RayleighBeta[k] * colR - MieExtinction * colM);
-				const float rayleigh = RayleighBeta[k] * densityR;
-				const float extinction = rayleigh + MieExtinction * densityM;
-				const float scatter = rayleigh * phaseR + MieBeta * densityM * phaseM;
-				const float segment = expf(-extinction * stepLen);
-				float source = sunLight * scatter / (std::max)(extinction, 1e-8f) * sun.w;
-				source += DiffuseFill[k] * (0.28f + 0.72f * sun.w);
-				radiance[k] += transmittance[k] * (1.0f - segment) * source;
-				transmittance[k] *= segment;
-			}
-			last = end;
-		}
-		return { radiance[0] * 10.5f, radiance[1] * 10.5f, radiance[2] * 10.5f, 0.0f };
-	}
 
 	// Keep in sync with OceanCommon.hlsli so FFT compute shaders can be shared directly.
 	struct alignas(16) LakeOceanConstants
@@ -89,9 +35,8 @@ namespace
 		XMFLOAT4 spectrum;
 		XMFLOAT4 appearance;
 		XMFLOAT4 jitter;
-		XMFLOAT4 skyZenith, skySunward, skyAntiSun, skyCross;
 	};
-	static_assert(sizeof(LakeOceanConstants) == 448);
+	static_assert(sizeof(LakeOceanConstants) == 384);
 
 	// Keep in sync with LakeVS.hlsl and LakePS.hlsl (register b1).
 	struct alignas(16) LakeExtraConstants
@@ -127,7 +72,7 @@ void Lake::Initialize()
 	mSurface.SetComputeShader(g_pOceanSurfaceCS, sizeof(g_pOceanSurfaceCS));
 	mSurface.Finalize();
 
-	mDrawRS.Reset(3, 3);
+	mDrawRS.Reset(5, 5);
 	mDrawRS[0].InitAsConstantBuffer(0);
 	mDrawRS[1].InitAsConstantBuffer(1);
 	mDrawRS[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 10);
@@ -136,6 +81,7 @@ void Lake::Initialize()
 	mDrawRS.InitStaticSampler(0, lakeSampler);
 	mDrawRS.InitStaticSampler(1, SamplerLinearClampDesc);
 	mDrawRS.InitStaticSampler(2, SamplerPointClampDesc);
+	Atmosphere::AddBindings(mDrawRS, 3);
 	mDrawRS.Finalize(L"Lake Draw", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
 	for (GraphicsPSO* pso : { &mWater, &mWire })
@@ -204,16 +150,6 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	const float dt = mPaused ? 0.0f : std::clamp(view.DeltaTime, 0.0f, 0.1f);
 	mTime += dt;
 
-	// Sync directional sun with the terrain scene's primary directional light.
-	XMFLOAT4 sun{ 0.57735f, 0.47735f, 0.57735f, 1.0f };
-	if (view.gDirectionalLightsCount > 0)
-	{
-		const auto& light = view.Lights[0];
-		XMStoreFloat4(&sun, XMVector3Normalize(-XMLoadFloat3(&light.Direction)));
-		const float intensity = (light.Strength.x + light.Strength.y + light.Strength.z) / 9.0f;
-		sun.w = (sun.y > 0.0f && view.bEnableDirectionalLight) ? std::clamp(intensity, 0.0f, 3.0f) : 0.0f;
-	}
-
 	const float wind = XMConvertToRadians(s.windAngle);
 	LakeOceanConstants cb{};
 	cb.viewProj = view.ViewProj;
@@ -225,18 +161,11 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	cb.wind = { sinf(wind), cosf(wind), s.windSpeed, s.amplitude };
 	cb.waves = { s.choppiness, s.threshold, s.decay, s.scattering };
 	cb.simulation = { mTime, dt, 0.0f, mReset ? 1.0f : 0.0f };
-	cb.sun = sun;
+	cb.sun = TimeOfDay::Get().DirectLight(view.bEnableDirectionalLight != 0);
 	cb.optics = { 1.0f, s.ripples, s.haze, sky ? 1.0f : 0.0f };
 	cb.spectrum = { 8.0f, 0.25f, 0.12f, 0.35f };
 	cb.appearance = { 0.0f, 0.0f, 0.0f, 0.0f };
 	cb.jitter = { view.gCurJitterOffset.x, view.gCurJitterOffset.y, view.gPreJitterOffset.x, view.gPreJitterOffset.y };
-
-	const float eyeKm = (std::max)(0.0f, cb.eye.y * 0.001f);
-	const float sunHoriz = sqrtf((std::max)(0.0f, 1.0f - cb.sun.y * cb.sun.y));
-	cb.skyZenith = IntegrateLakeClearSky(1.0f, cb.sun.y, eyeKm, cb.sun);
-	cb.skySunward = IntegrateLakeClearSky(LakeSkyRingY, LakeSkyRingY * cb.sun.y + LakeSkyRingCos * sunHoriz, eyeKm, cb.sun);
-	cb.skyAntiSun = IntegrateLakeClearSky(LakeSkyRingY, LakeSkyRingY * cb.sun.y - LakeSkyRingCos * sunHoriz, eyeKm, cb.sun);
-	cb.skyCross = IntegrateLakeClearSky(LakeSkyRingY, LakeSkyRingY * cb.sun.y, eyeKm, cb.sun);
 
 	LakeExtraConstants lakeCB{};
 	lakeCB.lakePlane = { s.waterLevel, s.refraction, s.caustics, s.ssrStrength };
@@ -245,6 +174,7 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	lakeCB.lakeOptics = { 0.85f, 1.15f, 1.05f, 1.6f };
 
 	auto& compute = context.GetComputeContext();
+	clouds.Sky.Prepare(compute, view);
 	D3D12_CPU_DESCRIPTOR_HANDLE textures[10];
 	context.PIXBeginEvent(L"Lake FFT");
 	for (uint32_t c = 0; c < 3; ++c)
@@ -318,6 +248,7 @@ void Lake::Render(GraphicsContext& context, const MainConstants& view,
 	context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
 	context.SetDynamicConstantBufferView(1, sizeof(lakeCB), &lakeCB);
 	context.SetDynamicDescriptors(2, 0, _countof(textures), textures);
+	clouds.Sky.Bind(context, 3);
 	context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	context.SetPipelineState(wireframe ? mWire : mWater);
 	context.SetIndexBuffer(mIndices.IndexBufferView());

@@ -1,4 +1,4 @@
-#include "OceanCommon.hlsli"
+#include "OceanAtmosphere.hlsli"
 
 cbuffer LakeConstants : register(b1)
 {
@@ -9,9 +9,35 @@ cbuffer LakeConstants : register(b1)
 };
 
 Texture2D<float4> Displacement[3] : register(t0);
+Texture2D<float4> CloudReflection : register(t8);
 SamplerState OceanSampler : register(s0);
+SamplerState LinearClamp : register(s1);
 
-OceanVertex main(uint id : SV_VertexID)
+float3 LakeAmbientSample(float3 ray)
+{
+    float3 sky = SampleSkyView(ray);
+    if (Simulation.z > 0.0)
+    {
+        float2 uv = 0.5 + 0.5 * ray.xz / (1.0 + ray.y);
+        float4 cloud = CloudReflection.SampleLevel(LinearClamp, uv, 0);
+        cloud.rgb /= 1.0 + 0.12 * max(cloud.r, max(cloud.g, cloud.b));
+        sky = sky * cloud.a + cloud.rgb;
+    }
+    return sky;
+}
+
+// The five diffuse samples are shared by all lake pixels. Keep the ring fixed
+// in world space as the primary light moves between sun and moon.
+float3 LakeSkyAmbient()
+{
+    const float y = 0.22;
+    const float r = sqrt(1.0 - y * y);
+    float3 ring = LakeAmbientSample(float3(r, y, 0.0)) + LakeAmbientSample(float3(-r, y, 0.0))
+                + LakeAmbientSample(float3(0.0, y, r)) + LakeAmbientSample(float3(0.0, y, -r));
+    return 0.34 * LakeAmbientSample(float3(0.0, 1.0, 0.0)) + 0.165 * ring;
+}
+
+OceanVertex main(uint id : SV_VertexID, out nointerpolation float3 skyAmbient : TEXCOORD4)
 {
     uint sectors = (uint)Grid.x;
     float ring = float(id / sectors) / Grid.y;
@@ -31,6 +57,7 @@ OceanVertex main(uint id : SV_VertexID)
         world += d * (1.0 - smoothstep(0.65, 2.0, radius / Lengths[c]));
     }
 
+    skyAmbient = LakeSkyAmbient();
     OceanVertex output;
     output.curClip = mul(float4(world, 1.0), ViewProj);
     output.prevClip = mul(float4(world, 1.0), PrevViewProj);

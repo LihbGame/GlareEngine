@@ -41,7 +41,7 @@ void main(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         cloudUV = 0.5 + 0.495 * dirXZ;
     }
 
-    float3 sky = SkyRadiance(ray, true, Sun, Eye.y);
+    float3 sky = SkyRadiance(ray, true);
     if (Simulation.z > 0.0)
     {
         float4 cloud = CloudReflection.SampleLevel(CloudClamp, cloudUV, 0);

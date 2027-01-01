@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include "Atmosphere/Atmosphere.h"
 #include "Engine/EngineUtility.h"
 #include "Graphics/CommandContext.h"
 #include "Graphics/ColorBuffer.h"
@@ -8,6 +9,7 @@
 class VolumetricClouds
 {
 public:
+	Atmosphere Sky;
 	bool Enabled = false;
 	void DrawUI();
 
@@ -34,7 +36,7 @@ private:
 	GlareEngine::ColorBuffer mNoise, mWeather, mHistory[2], mReflection, mShadow;
 	uint32_t mPendingSeed = 0;
 	uint32_t mBakedSeed = 0;
-	int mBakedProfile = 0;
+	int mBakedProfile = -1;
 	DirectX::XMFLOAT4X4 mPrevViewProj{};
 	DirectX::XMFLOAT4 mPrevSun{};
 	DirectX::XMUINT2 mViewSize{};
@@ -52,6 +54,7 @@ private:
 		float windAngle = 145.0f;
 		float windSpeed = 12.0f;
 		float coverage = 0.48f;
+		float nightCoverage = 0.57f;
 		float density = 1.0f;
 		float base = 1500.0f;
 		float thickness = 3000.0f;

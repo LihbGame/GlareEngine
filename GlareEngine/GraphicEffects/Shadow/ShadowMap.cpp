@@ -62,12 +62,12 @@ void ShadowMap::DrawUI()
 	}
 }
 
-void ShadowMap::Update(float DeltaTime, const Camera* camera, bool terrainProfile)
+void ShadowMap::Update(float DeltaTime, const Camera* camera, bool terrainProfile, const XMFLOAT3& direction)
 {
 	mTerrainCSMActive = false;
 	// Recompute shadow transform every frame to track camera movement.
 	XMMATRIX R = XMMatrixRotationY(mLightRotationAngle);
-	XMVECTOR lightDir = XMLoadFloat3(&mBaseLightDirection);
+	XMVECTOR lightDir = XMLoadFloat3(&direction);
 	lightDir = XMVector3Normalize(XMVector3TransformNormal(lightDir, R));
 	XMStoreFloat3(&mRotatedLightDirection, lightDir);
 

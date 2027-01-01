@@ -115,6 +115,6 @@ float4 main(GrassPSIn pin, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
     float3 groundBounce = float3(0.06f, 0.08f, 0.04f);
     float3 ambient = albedo * lerp(groundBounce, skyBounce, hemi) * ao * (0.45f + 0.55f * t);
 
-    color += ambient;
+    color += ambient * gAmbientLight.w;
     return float4(color, 1.0f);
 }

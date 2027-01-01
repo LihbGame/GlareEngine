@@ -1,5 +1,6 @@
 #include "Ocean.h"
 #include "VolumetricClouds/VolumetricClouds.h"
+#include "Atmosphere/TimeOfDay.h"
 #include "Ocean/OceanConfig.hlsli"
 #include "Graphics/BufferManager.h"
 #include "Graphics/Render.h"
@@ -42,9 +43,8 @@ namespace
 		XMFLOAT4 spectrum;
 		XMFLOAT4 appearance;
 		XMFLOAT4 jitter;
-		XMFLOAT4 skyZenith, skySunward, skyAntiSun, skyCross;
 	};
-	static_assert(sizeof(OceanConstants) == 448);
+	static_assert(sizeof(OceanConstants) == 384);
 }
 
 void Ocean::Initialize()
@@ -100,11 +100,12 @@ void Ocean::Initialize()
 	mFoamNormalPSO.SetComputeShader(g_pOceanFoamNormalCS, sizeof(g_pOceanFoamNormalCS));
 	mFoamNormalPSO.Finalize();
 
-	mSkyEnvRS.Reset(3, 1);
+	mSkyEnvRS.Reset(5, 3);
 	mSkyEnvRS[0].InitAsConstantBuffer(0);
 	mSkyEnvRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 1);
 	mSkyEnvRS[2].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 0, 5);
 	mSkyEnvRS.InitStaticSampler(0, SamplerLinearClampDesc);
+	Atmosphere::AddBindings(mSkyEnvRS, 3);
 	mSkyEnvRS.Finalize(L"Ocean Sky Environment");
 	mSkyEnvPSO.SetRootSignature(mSkyEnvRS);
 	mSkyEnvPSO.SetComputeShader(g_pOceanSkyEnvCS, sizeof(g_pOceanSkyEnvCS));
@@ -126,13 +127,14 @@ void Ocean::Initialize()
 	mTrailPSO.SetComputeShader(g_pOceanTrailCS, sizeof(g_pOceanTrailCS));
 	mTrailPSO.Finalize();
 
-	mDrawRS.Reset(2, 2);
+	mDrawRS.Reset(4, 4);
 	mDrawRS[0].InitAsConstantBuffer(0);
 	mDrawRS[1].InitAsDescriptorRange(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, 18);
 	SamplerDesc oceanSampler = SamplerAnisoWrapDesc;
 	oceanSampler.MaxAnisotropy = 8;
 	mDrawRS.InitStaticSampler(0, oceanSampler);
 	mDrawRS.InitStaticSampler(1, SamplerLinearClampDesc);
+	Atmosphere::AddBindings(mDrawRS, 2);
 	mDrawRS.Finalize(L"Ocean Draw", D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
 
 	const DXGI_FORMAT rtvFormats[2] = {
@@ -274,8 +276,6 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	const bool validPrev = mHasPrevFrame && !mReset && !cameraCut;
 
 	const float wind = XMConvertToRadians(s.windAngle);
-	const float az = XMConvertToRadians(s.azimuth);
-	const float el = XMConvertToRadians(s.elevation);
 	OceanConstants cb{};
 	cb.viewProj = view.ViewProj;
 	cb.invViewProj = view.InvViewProj;
@@ -286,7 +286,7 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	cb.wind = { sinf(wind), cosf(wind), s.windSpeed, s.amplitude };
 	cb.waves = { s.choppiness, s.threshold, s.decay, s.scattering };
 	cb.simulation = { mTime, dt, 0, mReset ? 1.0f : 0.0f };
-	cb.sun = { sinf(az) * cosf(el), sinf(el), cosf(az) * cosf(el), s.intensity };
+	cb.sun = TimeOfDay::Get().DirectLight(view.bEnableDirectionalLight != 0);
 	cb.optics = { s.foam, s.ripples, s.haze, sky ? 1.0f : 0.0f };
 	cb.spectrum = { s.fetchKm, s.swell, s.crossSwell, XMConvertToRadians(s.crossSwellAngle) };
 	cb.appearance = { s.glints, s.windGusts, s.waterType, s.asymmetry };
@@ -311,6 +311,8 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 	const bool usePrevDisp = validPrev && dt > 0.0f;
 
 	auto& compute = context.GetComputeContext();
+	clouds.Sky.Prepare(compute, view);
+	clouds.Sky.Prepare(compute, view, true);
 	if (!mFoamBaked)
 		BakeFoamAtlas(compute);
 
@@ -427,6 +429,7 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 			mSkyEnvSeed.GetUAV()
 		};
 		envCompute.SetDynamicDescriptors(2, 0, _countof(envOutputs), envOutputs);
+		clouds.Sky.Bind(envCompute, 3, true);
 		envCompute.Dispatch2D(OceanSkyEnvResolution, OceanSkyEnvResolution, 8, 8);
 
 		envCompute.TransitionResource(mSkyEnvSeed, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -467,6 +470,7 @@ void Ocean::Render(GraphicsContext& context, const MainConstants& view, bool sky
 		context.SetRootSignature(mDrawRS);
 		context.SetDynamicConstantBufferView(0, sizeof(cb), &cb);
 		context.SetDynamicDescriptors(1, 0, _countof(textures), textures);
+		clouds.Sky.Bind(context, 2);
 		context.SetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
 		// Always run the fullscreen sky pass so both background color and sky motion vectors are populated.
@@ -558,11 +562,8 @@ void Ocean::DrawUI()
 	mReset |= ImGui::SliderFloat("Breaking threshold", &s.threshold, 0, 0.8f);
 	ImGui::SliderFloat("Foam decay", &s.decay, 0.2f, 4, "%.2f /s");
 	ImGui::SliderFloat("Ripples", &s.ripples, 0, 2);
-	ImGui::SliderFloat("Sun glints", &s.glints, 0, 2);
+	ImGui::SliderFloat("Water glints", &s.glints, 0, 2);
 	ImGui::SliderFloat("Wind gusts (Cat's paws)", &s.windGusts, 0, 1.5f);
 	ImGui::SliderFloat("Haze", &s.haze, 0, 3);
-	ImGui::SliderFloat("Sun azimuth", &s.azimuth, -180, 180, "%.0f deg");
-	ImGui::SliderFloat("Sun elevation", &s.elevation, 1, 85, "%.1f deg");
-	ImGui::SliderFloat("Sun intensity", &s.intensity, 0, 3);
 	ImGui::PopID();
 }

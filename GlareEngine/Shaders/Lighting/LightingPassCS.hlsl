@@ -207,7 +207,7 @@ void main( uint3 DTid : SV_DispatchThreadID )
             float3 skyBounce = float3(0.14f, 0.21f, 0.30f);
             float3 groundBounce = float3(0.06f, 0.08f, 0.04f);
             float3 hemiAmbient = lerp(groundBounce, skyBounce, hemi) * (0.45f + 0.55f * bladeHeightT);
-            color += Surface.c_diff * (gAmbientLight.rgb + hemiAmbient) * Surface.ao;
+            color += Surface.c_diff * (gAmbientLight.rgb + hemiAmbient * gAmbientLight.w) * Surface.ao;
         }
         else
         {

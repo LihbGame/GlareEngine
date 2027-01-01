@@ -38,7 +38,7 @@ float SunGlitter(float3 n, float3 v, float alpha)
     float nv = max(dot(n, v), 0.001);
     float nl = saturate(dot(n, Sun.xyz));
     float nh = saturate(dot(n, h));
-    float a2 = alpha * alpha;
+    float a2 = alpha * alpha + WaterLightVariance();
     float3 nhCross = cross(n, h);
     float d = dot(nhCross, nhCross) + nh * nh * a2;
     float distribution = a2 / max(3.141593 * d * d, 1e-8);
@@ -46,45 +46,6 @@ float SunGlitter(float3 n, float3 v, float alpha)
     float shadowing = nv * sqrt(nl * nl * (1.0 - a2) + a2);
     float visibility = 0.5 / max(masking + shadowing, 1e-5);
     return distribution * visibility * WaterFresnel(dot(v, h)) * nl;
-}
-
-float3 SkyAmbient(float cloudVisibility)
-{
-    float3 zenith = SkyZenith.rgb;
-    float3 sunward = SkySunward.rgb;
-    float3 antiSun = SkyAntiSun.rgb;
-    float3 left = SkyCross.rgb;
-    float3 right = SkyCross.rgb;
-
-    if (Simulation.z > 0.0)
-    {
-        const float ringRadius = 0.5 * 0.97549987 / (1.0 + 0.22);
-        float2 sunDir = Sun.xz;
-        float horizLen = length(sunDir);
-        sunDir = horizLen > 1e-4 ? (sunDir / horizLen) : float2(0.0, 1.0);
-        float2 crossDir = float2(-sunDir.y, sunDir.x);
-
-        float4 cZ = CloudReflection.SampleLevel(LinearClamp, float2(0.5, 0.5), 0);
-        float4 cS = CloudReflection.SampleLevel(LinearClamp, 0.5 + sunDir * ringRadius, 0);
-        float4 cA = CloudReflection.SampleLevel(LinearClamp, 0.5 - sunDir * ringRadius, 0);
-        float4 cL = CloudReflection.SampleLevel(LinearClamp, 0.5 + crossDir * ringRadius, 0);
-        float4 cR = CloudReflection.SampleLevel(LinearClamp, 0.5 - crossDir * ringRadius, 0);
-
-        cZ.rgb /= 1.0 + 0.12 * max(cZ.r, max(cZ.g, cZ.b));
-        cS.rgb /= 1.0 + 0.12 * max(cS.r, max(cS.g, cS.b));
-        cA.rgb /= 1.0 + 0.12 * max(cA.r, max(cA.g, cA.b));
-        cL.rgb /= 1.0 + 0.12 * max(cL.r, max(cL.g, cL.b));
-        cR.rgb /= 1.0 + 0.12 * max(cR.r, max(cR.g, cR.b));
-
-        zenith = zenith * cZ.a + cZ.rgb;
-        sunward = sunward * cS.a + cS.rgb;
-        antiSun = antiSun * cA.a + cA.rgb;
-        left = left * cL.a + cL.rgb;
-        right = right * cR.a + cR.rgb;
-    }
-
-    float3 hemisphere = 0.34 * zenith + 0.165 * (sunward + antiSun + left + right);
-    return hemisphere * (1.65 * lerp(0.76, 1.0, cloudVisibility));
 }
 
 float3 ReconstructWorld(float2 uv, float rawZ)
@@ -180,7 +141,7 @@ float4 TraceMountainSSR(float3 origin, float3 r, float2 pixelPos, float clearZ, 
     return 0.0;
 }
 
-float4 main(OceanVertex input) : SV_Target
+float4 main(OceanVertex input, nointerpolation float3 hemisphere : TEXCOORD4) : SV_Target
 {
     float2 p = input.baseXZ;
     float2 screenUV = input.position.xy * LakeScreen.xy;
@@ -280,7 +241,7 @@ float4 main(OceanVertex input) : SV_Target
         cloudVisibility = lerp(shadow, 1.0, fade);
     }
     float3 sunlight = SunTint(Sun) * Sun.w * cloudVisibility;
-    float3 skyAmbient = SkyAmbient(cloudVisibility);
+    float3 skyAmbient = hemisphere * (1.65 * lerp(0.76, 1.0, cloudVisibility));
 
     // Depth-guarded screen-space refraction of the submerged terrain lakebed.
     float2 borderFade = smoothstep(0.0, 0.04, screenUV) * smoothstep(0.0, 0.04, 1.0 - screenUV);
@@ -331,7 +292,8 @@ float4 main(OceanVertex input) : SV_Target
         float causticFade = smoothstep(0.04, 0.45, refractedVerticalDepth)
                           * exp(-refractedVerticalDepth * 0.24 * Eye.w)
                           * (1.0 - smoothstep(45.0, 240.0, distanceToEye));
-        bedRadiance *= 1.0 + causticPattern * causticFade * LakePlane.z * saturate(Sun.y * 3.0) * cloudVisibility * 0.85;
+        float direct = saturate(Sun.y * 3.0) * saturate(Sun.w) * cloudVisibility;
+        bedRadiance *= 1.0 + causticPattern * causticFade * LakePlane.z * direct * 0.85;
     }
 
     float3 bedTransmittance = exp(-extinction * refractedRayDepth);
@@ -348,7 +310,7 @@ float4 main(OceanVertex input) : SV_Target
 
     // Sky + volumetric cloud + screen-space mountain reflections.
     float3 r = reflect(-v, n);
-    float3 sky = SkyRadiance(r, true, Sun, Eye.y) * Optics.w;
+    float3 sky = SkyRadiance(r, true) * Optics.w;
     if (Simulation.z > 0.0 && r.y > 0.0)
     {
         float2 uv = 0.5 + 0.5 * r.xz / (1.0 + r.y);
@@ -387,8 +349,9 @@ float4 main(OceanVertex input) : SV_Target
     radiance = lerp(radiance, foamColor, foam);
 
     // Gentle distant atmospheric haze faded near shorelines so lake edges match terrain.
-    float haze = (1.0 - exp2(-distanceToEye * 0.00012 * Optics.z)) * smoothstep(0.0, 4.0, verticalDepth);
-    radiance = lerp(radiance, HorizonRadiance(dot(-v, Sun.xyz), Sun) * Optics.w, haze);
+    float3 transmission;
+    float3 air = AerialPerspective(-v, distanceToEye * 0.001 * Optics.z, transmission);
+    radiance = lerp(radiance, radiance * transmission + air * Optics.w, smoothstep(0.0, 4.0, verticalDepth));
 
     // Smooth anti-aliased transition at the exact water-terrain intersection.
     float edgeAlpha = smoothstep(0.0, 0.07, verticalDepth);

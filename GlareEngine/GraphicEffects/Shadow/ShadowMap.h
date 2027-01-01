@@ -57,7 +57,11 @@ public:
 	const std::array<int, CSM_CASCADE_COUNT>& GetShadowMapIndices() const { return mShadowMapIndices; }
 
 	virtual void Update(float DeltaTime);
-	void Update(float DeltaTime, const Camera* camera, bool terrainProfile = false);
+	void Update(float DeltaTime, const Camera* camera, bool terrainProfile = false)
+	{
+		Update(DeltaTime, camera, terrainProfile, mBaseLightDirection);
+	}
+	void Update(float DeltaTime, const Camera* camera, bool terrainProfile, const XMFLOAT3& direction);
 
 	XMFLOAT3 GetShadowedLightDir()const { return mBaseLightDirection; }
 

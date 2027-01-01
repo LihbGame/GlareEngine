@@ -11,6 +11,7 @@
 #include "Terrain/ProceduralTerrain.h"
 #include "Ocean/Ocean.h"
 #include "Ocean/Lake.h"
+#include "Atmosphere/TimeOfDay.h"
 #include "VolumetricClouds/VolumetricClouds.h"
 #include "PostProcessing/PostProcessing.h"
 #include "PostProcessing/SSAO.h"
@@ -53,23 +54,14 @@ void Scene::EnableLake(bool enabled)
 
 void Scene::RenderClouds(GraphicsContext& context, bool msaa)
 {
-	if (!mClouds->Enabled || !m_pGUI->IsShowSky())
+	if (!UsesTimeOfDay() || !m_pGUI->IsShowSky())
 		return;
 
 	const auto& view = mSceneView.mMainConstants;
-	XMFLOAT4 sun{ 0, 1, 0, 0 };
-	if (view.gDirectionalLightsCount > 0)
-	{
-		const auto& light = view.Lights[0];
-		XMStoreFloat4(&sun, XMVector3Normalize(-XMLoadFloat3(&light.Direction)));
-		// The outdoor lighting preset uses a white directional light with strength 3.
-		const float intensity = (light.Strength.x + light.Strength.y + light.Strength.z) / 9.0f;
-		sun.w = sun.y > 0 && view.bEnableDirectionalLight ? std::clamp(intensity, 0.0f, 3.0f) : 0.0f;
-	}
 
 	// Composite after opaque lighting, before transparent geometry.
 	const bool needEnv = (mLake && mLake->IsEnabled());
-	mClouds->Render(context, view, sun, needEnv, msaa);
+	mClouds->Render(context, view, TimeOfDay::Get().DirectLight(view.bEnableDirectionalLight != 0), needEnv, msaa);
 
 	// The following mesh passes use the global descriptor tables.
 	context.SetRootSignature(*m_pRootSignature);
@@ -92,6 +84,37 @@ void Scene::RenderLake(GraphicsContext& context)
 	context.SetDescriptorTable((int)RootSignatureType::eCommonSRVs, gTextureHeap[0]);
 	context.SetDescriptorTable((int)RootSignatureType::eCubeTextures, gTextureHeap[COMMONSRVSIZE + COMMONUAVSIZE]);
 	context.SetDescriptorTable((int)RootSignatureType::ePBRTextures, gTextureHeap[MAXCUBESRVSIZE + COMMONSRVSIZE + COMMONUAVSIZE]);
+}
+
+bool Scene::UsesTimeOfDay() const
+{
+	return mOcean || UseTerrainShadowProfile || mClouds->Enabled;
+}
+
+void Scene::UpdateLighting(float deltaSeconds)
+{
+	auto& view = mSceneView.mMainConstants;
+	if (UsesTimeOfDay())
+	{
+		auto& time = TimeOfDay::Get();
+		time.Update(deltaSeconds);
+		const auto& light = time.State().light;
+		view.gAmbientLight = time.AmbientLight();
+		view.gDirectionalLightsCount = 1;
+		view.Lights[0].Direction = { -light.x, -light.y, -light.z };
+		view.Lights[0].Strength = time.LightStrength();
+		// Legacy forward materials iterate a fixed number of light slots.
+		view.Lights[1].Strength = view.Lights[2].Strength = { 0.0f, 0.0f, 0.0f };
+	}
+	else
+	{
+		view.gAmbientLight = { 0.05f, 0.05f, 0.05f, 1.0f };
+		view.gDirectionalLightsCount = mSceneLightCount;
+		std::copy_n(mSceneLights, (std::max)(3, mSceneLightCount), view.Lights);
+	}
+
+	// The shadow map is shared across scenes. Always use this frame's light.
+	m_pShadowMap->Update(deltaSeconds, mSceneView.m_pCamera, UseTerrainShadowProfile, view.Lights[0].Direction);
 }
 
 void Scene::Update(float DeltaTime)
@@ -138,8 +161,7 @@ void Scene::Update(float DeltaTime)
 		}
 	}
 
-	// The sun shadow map is shared by all scenes. Select its profile every frame.
-	m_pShadowMap->Update(DeltaTime, mSceneView.m_pCamera, UseTerrainShadowProfile);
+	UpdateLighting(DeltaTime);
 
 	//Update Main Constant Buffer
 	UpdateMainConstantBuffer(DeltaTime);
@@ -263,9 +285,9 @@ void Scene::BakingGIData(GraphicsContext& Context)
 
 void Scene::SetSceneLights(DirectionalLight* light, int DirectionalLightsCount)
 {
-	mSceneView.mMainConstants.gDirectionalLightsCount = DirectionalLightsCount;
-	int CopySize = DirectionalLightsCount * sizeof(DirectionalLight);
-	memcpy_s(mSceneLights, CopySize, light, CopySize);
+	mSceneLightCount = std::clamp(DirectionalLightsCount, 0, MAX_DIRECTIONAL_LIGHTS);
+	mSceneView.mMainConstants.gDirectionalLightsCount = mSceneLightCount;
+	std::copy_n(light, mSceneLightCount, mSceneLights);
 }
 
 void Scene::SetRootSignature(RootSignature* rootSignature)
@@ -410,6 +432,8 @@ void Scene::DrawUI()
 	EngineUIDrawCallbacks callbacks;
 	callbacks.DrawSceneObjects = [this]()
 	{
+		if (UsesTimeOfDay())
+			TimeOfDay::Get().DrawUI();
 		if (mOcean)
 		{
 			mOcean->DrawUI();
@@ -554,19 +578,6 @@ void Scene::UpdateMainConstantBuffer(float DeltaTime)
 	mSceneView.mMainConstants.gBakingIntegrationBRDFIndex = GlobleSRVIndex::gBakingIntegrationBRDFIndex;
 	mSceneView.mMainConstants.IsRenderTiledBaseLighting = Lighting::bEnableTiledBaseLight;
 	mSceneView.mMainConstants.gAreaLightTwoSide = Lighting::bEnableAreaLightTwoSide;
-	//Lights constant buffer
-	{
-		mSceneView.mMainConstants.gAmbientLight = { 0.05f, 0.05f, 0.05f, 1.0f };
-
-		mSceneView.mMainConstants.Lights[0].Direction = mSceneLights[0].Direction;
-		mSceneView.mMainConstants.Lights[0].Strength = mSceneLights[0].Strength;
-
-		mSceneView.mMainConstants.Lights[1].Direction = mSceneLights[1].Direction;
-		mSceneView.mMainConstants.Lights[1].Strength = mSceneLights[1].Strength;
-
-		mSceneView.mMainConstants.Lights[2].Direction = mSceneLights[2].Direction;
-		mSceneView.mMainConstants.Lights[2].Strength = mSceneLights[2].Strength;
-	}
 
 	if (Render::GetAntiAliasingType() == Render::AntiAliasingType::DLSS)
 	{
@@ -752,7 +763,8 @@ void Scene::ForwardRendering()
 	Context.SetDescriptorTable((int)RootSignatureType::ePBRTextures, gTextureHeap[MAXCUBESRVSIZE+ COMMONSRVSIZE+ COMMONUAVSIZE]);
 	for (auto& RenderObject : m_pRenderObjects)
 	{
-		if (RenderObject->GetVisible() && RenderObject->mObjectType != ObjectType::Terrain && RenderObject->mObjectType != ObjectType::Grass)
+		if (RenderObject->GetVisible() && RenderObject->mObjectType != ObjectType::Terrain && RenderObject->mObjectType != ObjectType::Grass
+			&& (RenderObject->mObjectType != ObjectType::Sky || !UsesTimeOfDay()))
 		{
 			Context.PIXBeginEvent(RenderObject->GetName().c_str());
 			RenderObject->Draw(Context);
@@ -990,7 +1002,7 @@ void Scene::ForwardRendering(RasterRenderPipelineType ForwardRenderPipeline)
 					Context.SetViewportAndScissor(mSceneView.m_MainViewport, mSceneView.m_MainScissor);
 
 					//Sky
-					if (m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
+					if (!UsesTimeOfDay() && m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
 					{
 						Context.SetRootSignature(*m_pRootSignature);
 						Context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
@@ -1148,7 +1160,7 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 					grassObj->DrawDepthOnly(Context);
 			Context.PIXEndEvent();
 
-			if (m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
+			if (!UsesTimeOfDay() && m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
 			{
 				Context.SetRootSignature(*m_pRootSignature);
 				Context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
@@ -1241,7 +1253,7 @@ void Scene::DeferredRendering(RasterRenderPipelineType DeferredRenderPipeline)
 					Context.TransitionResource(g_SceneDepthBuffer, D3D12_RESOURCE_STATE_DEPTH_READ);
 					Context.SetRenderTarget(g_SceneColorBuffer.GetRTV(), g_SceneDepthBuffer.GetDSV_DepthReadOnly());
 					Context.SetViewportAndScissor(mSceneView.m_MainViewport, mSceneView.m_MainScissor);
-					if (m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
+					if (!UsesTimeOfDay() && m_pRenderObjectsType[(int)ObjectType::Sky].front()->GetVisible())
 					{
 						Context.SetRootSignature(*m_pRootSignature);
 						Context.SetDescriptorHeap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, gTextureHeap.GetHeapPointer());
